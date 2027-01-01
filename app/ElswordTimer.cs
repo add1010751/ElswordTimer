@@ -3932,6 +3932,21 @@ class SettingsWindow : Form
         rows.Controls.Add(box);
         y = Card.HeadHeight + Ui.S(10);
     }
+    // 超連結：交給 explorer 開啟，避免瀏覽器沿用本程式的管理員權限
+    void Link(string url)
+    {
+        int h = Ui.S(24);
+        var l = new LinkLabel { Text = url, Font = Ui.Small, AutoSize = false, Bounds = new Rectangle(Ui.S(18), y, box.Width - Ui.S(36), h),
+            LinkColor = Color.FromArgb(40, 130, 230), ActiveLinkColor = Color.FromArgb(230, 90, 60), BackColor = Color.Transparent };
+        l.LinkClicked += delegate
+        {
+            try { Process.Start("explorer.exe", url); }
+            catch (Win32Exception e) { Log.Write("open_link_failed", "error=" + e.Message); }
+        };
+        box.Controls.Add(l);
+        y += h + Ui.S(4);
+    }
+
     void Note(string text, bool warn = false)
     {
         int w = box.Width - Ui.S(36);
@@ -4383,6 +4398,11 @@ class SettingsWindow : Form
         Row("全部大小 %", Make("50", 60, () => ZoomAll(50)), Make("64", 60, () => ZoomAll(64)), Make("80", 60, () => ZoomAll(80)), Make("100", 60, () => ZoomAll(100)), Make("130", 60, () => ZoomAll(130)));
         Section("關於");
         Note("不連網，資料存在程式資料夾。按視窗的 X 只會隱藏（照常計時），右鍵點圖示可重開；要完全關閉請按右上角「結束程式」。\n若有偵測圖片異常，請嘗試重設偵測範圍及自行框選BUFF圖示");
+        Note("本軟體發布於");
+        Link("https://github.com/add1010751/ElswordTimer/releases");
+        Note("本軟體改作自以下原始著作");
+        Link("https://gall.dcinside.com/mgallery/board/view/?id=els&no=2631586&exception_mode=recommend&page=1");
+        Note("原始碼公開。若透過他人分享取得本軟體，請留意內容是否遭到惡意竄改。\n因他人惡意修改、散佈所造成的任何損害，作者概不負責。");
     }
 
     void SetTheme(bool dark)
