@@ -23,3 +23,13 @@
 
 程式不連線網路。設定、擷取圖與紀錄只存在程式資料夾：`config.txt`、`captures/`、`backup/`、`offlinetimer.log`、`recognition_best.png`。後兩項與擷取圖可能包含畫面內容，分享前請先檢查。
 
+## 注意事項
+
+- 遊戲圖示等素材的權利屬於原權利人。
+
+## 來源與聲明
+
+- 本軟體發布於 <https://github.com/add1010751/ElswordTimer/releases>
+- 改作自[原始著作](https://gall.dcinside.com/mgallery/board/view/?id=els&no=2631586&exception_mode=recommend&page=1)（該貼文註明任何人皆可自由修改與再散佈）
+- 原始碼公開。若透過他人分享取得本軟體，請留意內容是否遭到惡意竄改。
+- 因他人惡意修改、散佈所造成的任何損害，作者概不負責。
