@@ -10,7 +10,7 @@ tasklist /fi "imagename eq ElswordTimer.exe" | find /i "ElswordTimer.exe" > nul 
     goto failed
 )
 if exist ElswordTimer.exe del ElswordTimer.exe
-"%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /win32manifest:admin.manifest /r:System.Windows.Forms.dll /r:System.Drawing.dll /out:ElswordTimer.exe ElswordTimer.cs
+"%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /win32manifest:admin.manifest /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /out:ElswordTimer.exe ElswordTimer.cs
 if not exist ElswordTimer.exe (
     echo Build failed. Please send the text in this window.
     goto failed
