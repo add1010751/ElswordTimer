@@ -1,0 +1,7 @@
+# 執行後產生的檔案
+*.exe
+*.log
+config.txt
+recognition_best.png
+captures/
+backup/
