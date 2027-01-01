@@ -8,6 +8,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
@@ -522,7 +523,31 @@ class TimerWindow : Form
 {
     public const int Side = 73;
     public float Zoom = 1;
-    public void ApplyZoom() { ClientSize = new Size((int)Math.Round(Side * Zoom), (int)Math.Round(Side * Zoom)); Invalidate(); }
+    public const int MaxRadius = Side / 2;
+    // 外觀設定（全部懸浮框共用）
+    protected virtual bool CanWiden { get { return true; } }
+    bool Wide { get { return CanWiden && cfg["overlay.shape", "square"] == "wide"; } }
+    protected int BoxWidth { get { return Wide ? Side * 2 : Side; } }
+    int Radius { get { return (int)Math.Max(0, Math.Min(MaxRadius, cfg.Num("overlay.radius", 0))); } }
+    bool Gradient { get { return cfg.Num("overlay.gradient", 0) != 0; } }
+
+    public void ApplyZoom()
+    {
+        ClientSize = new Size((int)Math.Round(BoxWidth * Zoom), (int)Math.Round(Side * Zoom));
+        ApplyShape();
+        Invalidate();
+    }
+
+    // 逐像素透明視窗由畫面本身裁圓角；不支援時改用視窗區域裁切
+    void ApplyShape()
+    {
+        Region old = Region;
+        if (Radius == 0 || !layerFailed) Region = null;
+        else
+            using (GraphicsPath p = Ui.Round(new RectangleF(0, 0, ClientSize.Width, ClientSize.Height), Radius * Zoom))
+                Region = new Region(p);
+        if (old != null) old.Dispose();
+    }
     protected const int Frame = 5;
     protected static readonly Color Warning = ColorTranslator.FromHtml("#FF3333");
     public readonly string Id;
@@ -542,6 +567,7 @@ class TimerWindow : Form
     {
         bool label;
         icon = Artwork.Load(cfg, Id, Title, out label);
+        wideArt = Artwork.LoadWide(Id);
         fill = CustomFill != "" ? ColorTranslator.FromHtml(CustomFill)
             : label ? ColorTranslator.FromHtml(cfg[Id + ".back", "#2F5D8C"]) : Color.Black;
         face = label && (CustomFill != "" || BackAlpha < 100) ? Artwork.Label(Title, fill, true) : icon;
@@ -549,6 +575,7 @@ class TimerWindow : Form
     protected virtual double ShownRemaining { get { return Clock.Remaining; } }
     protected virtual double ShownElapsed { get { return Clock.Elapsed; } }
     protected Image face;   // 懸浮視窗實際畫的圖（文字標籤在自訂底色時不含底色）
+    protected Image wideArt; // 長方形時使用的寬圖；不是寬圖時為 null
     protected Color fill;   // 底色
     string CustomFill { get { string own = cfg[Id + ".fill", ""]; return own != "" ? own : cfg["overlay.back", ""]; } }
     public int BackAlpha { get { return (int)Math.Max(0, Math.Min(100, cfg.Num(Id + ".fillalpha", 100))); } }
@@ -560,7 +587,7 @@ class TimerWindow : Form
     // 底色要半透明時改用逐像素透明視窗；系統不支援就退回不透明
     static bool layerFailed;
     bool layered;
-    bool Translucent { get { return BackAlpha < 100 && !layerFailed; } }
+    bool Translucent { get { return (BackAlpha < 100 || Radius > 0) && !layerFailed; } } // 圓角需要逐像素透明
     double Dim { get { return Math.Max(0.2, Math.Min(1, cfg.Num("overlay.opacity", 100) / 100)); } }
 
     // 底色、透明度或整體不透明度變更後套用（透明度只有各計時器自己的設定，預設不透明）
@@ -569,6 +596,7 @@ class TimerWindow : Form
         ReloadArt();
         Opacity = Translucent ? 1 : Dim;
         if (IsHandleCreated && layered != Translucent) RecreateHandle();
+        ApplyZoom();
         Invalidate();
     }
     public Image Art { get { return icon; } }
@@ -678,13 +706,18 @@ class TimerWindow : Form
         using (var a = new ImageAttributes())
         {
             a.SetColorMatrix(new ColorMatrix { Matrix00 = brightness, Matrix11 = brightness, Matrix22 = brightness });
-            var inner = new Rectangle(Frame, Frame, Side - Frame * 2, Side - Frame * 2);
+            var inner = new Rectangle(Frame, Frame, BoxWidth - Frame * 2, Side - Frame * 2);
             // 底色直接覆蓋（不疊加透明度）；至少保留 1，完全透明時仍可拖曳
             var color = Color.FromArgb(Math.Max(1, BackAlpha * 255 / 100), (int)(fill.R * brightness), (int)(fill.G * brightness), (int)(fill.B * brightness));
             g.CompositingMode = CompositingMode.SourceCopy;
             using (var brush = new SolidBrush(color)) g.FillRectangle(brush, inner);
             g.CompositingMode = CompositingMode.SourceOver;
-            g.DrawImage(face, inner, 0, 0, face.Width, face.Height, GraphicsUnit.Pixel, a);
+            // 圖片完整顯示並置中，不拉伸
+            Image shown = Wide && wideArt != null ? wideArt : face;
+            float scale = Math.Min((float)inner.Width / shown.Width, (float)inner.Height / shown.Height);
+            int width = (int)Math.Round(shown.Width * scale), height = (int)Math.Round(shown.Height * scale);
+            var art = new Rectangle(inner.X + (inner.Width - width) / 2, inner.Y + (inner.Height - height) / 2, width, height);
+            g.DrawImage(shown, art, 0, 0, shown.Width, shown.Height, GraphicsUnit.Pixel, a);
         }
     }
 
@@ -696,12 +729,42 @@ class TimerWindow : Form
         DrawTimer(g);
         DrawExtra(g);
         if (Paused || KeysLocked) DrawBadge(g, Paused ? "暫停" : "鎖鍵");
-        g.SmoothingMode = SmoothingMode.None;
-        g.PixelOffsetMode = PixelOffsetMode.Default;
-        using (var pen = new Pen(Equipped ? Color.FromArgb(60, 220, 255) : Color.FromArgb(214, 184, 40)))
-            for (int i = 0; i < Frame; i++)
-                g.DrawRectangle(i == 0 || i == Frame - 1 ? Pens.Black : pen, i, i, Side - 1 - i * 2, Side - 1 - i * 2);
+        DrawFrame(g);
     }
+
+    void DrawFrame(Graphics g)
+    {
+        Color edge = Equipped ? Color.FromArgb(60, 220, 255) : Color.FromArgb(214, 184, 40);
+        bool gradient = Gradient && !Equipped; // 裝備中的稱號維持藍框方便辨認
+        int w = BoxWidth, radius = Radius;
+        if (!gradient && radius == 0)
+        {
+            g.SmoothingMode = SmoothingMode.None;
+            g.PixelOffsetMode = PixelOffsetMode.Default;
+            using (var pen = new Pen(edge))
+                for (int i = 0; i < Frame; i++)
+                    g.DrawRectangle(i == 0 || i == Frame - 1 ? Pens.Black : pen, i, i, w - 1 - i * 2, Side - 1 - i * 2);
+            return;
+        }
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.Half;
+        var area = new Rectangle(-1, -1, w + 2, Side + 2);
+        using (Brush brush = gradient
+            ? (Brush)new LinearGradientBrush(area, Setting("overlay.border1", "#D6B828"), Setting("overlay.border2", "#3CDCFF"), (float)cfg.Num("overlay.angle", 45), true)
+            : new SolidBrush(edge))
+        using (var ring = new GraphicsPath(FillMode.Alternate))
+        using (GraphicsPath outer = Ui.Round(new RectangleF(0.5f, 0.5f, w - 1, Side - 1), Math.Max(0.1f, radius)))
+        using (GraphicsPath inner = Ui.Round(new RectangleF(Frame, Frame, w - Frame * 2, Side - Frame * 2), Math.Max(0.1f, radius - Frame)))
+        {
+            ring.AddPath(outer, false);
+            ring.AddPath(inner, false);
+            g.FillPath(brush, ring);
+            g.DrawPath(Pens.Black, outer);
+            g.DrawPath(Pens.Black, inner);
+        }
+    }
+
+    Color Setting(string key, string fallback) { return ColorTranslator.FromHtml(cfg[key, fallback]); }
 
     // 逐像素透明視窗不走 OnPaint，要求重繪時自行把畫面送給系統
     protected override void OnInvalidated(InvalidateEventArgs e) { base.OnInvalidated(e); Push(); }
@@ -722,9 +785,26 @@ class TimerWindow : Form
         using (var b = new Bitmap(ClientSize.Width, ClientSize.Height, PixelFormat.Format32bppArgb))
         {
             using (Graphics g = Graphics.FromImage(b)) Compose(g);
-            try { Show(b); }
+            try { if (Radius == 0) Show(b); else ShowRounded(b); }
             catch (EntryPointNotFoundException e) { GiveUp(e.Message); }
             catch (DllNotFoundException e) { GiveUp(e.Message); }
+        }
+    }
+
+    // 以反鋸齒的圓角路徑裁切後再送出
+    void ShowRounded(Bitmap square)
+    {
+        using (var round = new Bitmap(square.Width, square.Height, PixelFormat.Format32bppArgb))
+        {
+            using (Graphics g = Graphics.FromImage(round))
+            using (var brush = new TextureBrush(square))
+            using (GraphicsPath p = Ui.Round(new RectangleF(0, 0, square.Width, square.Height), Radius * Zoom))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.Half;
+                g.FillPath(brush, p);
+            }
+            Show(round);
         }
     }
 
@@ -776,8 +856,9 @@ class TimerWindow : Form
         if (Shaded && sweep > 0.5f)
             using (var pie = new GraphicsPath())
             {
-                pie.AddPie(-Side, -Side, Side * 3, Side * 3, -90, sweep);
+                pie.AddPie(BoxWidth / 2f - Side * 1.5f, -Side, Side * 3, Side * 3, -90, sweep);
                 g.SetClip(pie);
+                g.SetClip(new Rectangle(0, 0, BoxWidth, Side), CombineMode.Intersect);
                 DrawIcon(g, 0.5f);
                 g.ResetClip();
             }
@@ -789,7 +870,7 @@ class TimerWindow : Form
             string number = Math.Ceiling(ShownRemaining).ToString();
             float size = number.Length <= 2 ? 0.55f : number.Length == 3 ? 0.42f : 0.32f;
             sf.FormatFlags = StringFormatFlags.NoWrap;
-            path.AddString(number, FontFamily.GenericSansSerif, (int)FontStyle.Bold, Side * size, new Rectangle(0, 0, Side, NumberHeight), sf);
+            path.AddString(number, FontFamily.GenericSansSerif, (int)FontStyle.Bold, Side * size, new Rectangle((BoxWidth - Side) / 2, 0, Side, NumberHeight), sf);
             g.DrawPath(pen, path); g.FillPath(brush, path);
         }
     }
@@ -847,6 +928,7 @@ class CycleWindow : TimerWindow
             Log.Write("horary_image_missing", "path=" + path);
         }
         face = frames[0];
+        wideArt = null;
         icon = frames[3]; // 設定介面固定用白色圖
         if (!missing && cfg[Id + ".fill", cfg["overlay.back", ""]] == "") fill = Color.Black;
     }
@@ -970,13 +1052,13 @@ class FlowWindow : TimerWindow
 
     protected override void DrawExtra(Graphics g)
     {
-        var bar = new Rectangle(Frame, Side - Frame - 17, Side - Frame * 2, 17);
+        var bar = new Rectangle(Frame, Side - Frame - 17, BoxWidth - Frame * 2, 17);
         using (var back = new SolidBrush(Color.FromArgb(215, 8, 12, 20))) g.FillRectangle(back, bar);
         if (!buff.Running)
         {
             for (int i = 0; i < 3; i++)
             {
-                var dot = new RectangleF(Side / 2f - 5 + (i - 1) * 16, bar.Y + 3.5f, 10, 10);
+                var dot = new RectangleF(BoxWidth / 2f - 5 + (i - 1) * 16, bar.Y + 3.5f, 10, 10);
                 if (i < Count) using (var fill = new SolidBrush(Accent)) g.FillEllipse(fill, dot);
                 else using (var pen = new Pen(Color.FromArgb(130, 140, 150), 1.5f)) g.DrawEllipse(pen, dot);
             }
@@ -2989,12 +3071,33 @@ static class Artwork
     public static Image Load(Ini cfg, string id, string title, out bool label)
     {
         label = false;
-        string path = Program.UserIcon(id);
-        if (!File.Exists(path)) path = Program.PathOf(Path.Combine("images", id + ".png"));
+        string path = IconPath(id);
         if (File.Exists(path)) using (Image file = Image.FromFile(path)) return Square(file);
         foreach (Bitmap moon in MoonDetector.BuiltIn(id)) return moon; // 月像預設用內建的月像圖
         label = true;
         return Label(title, ColorTranslator.FromHtml(cfg[id + ".back", "#2F5D8C"]), false);
+    }
+
+    static string IconPath(string id)
+    {
+        string path = Program.UserIcon(id);
+        return File.Exists(path) ? path : Program.PathOf(Path.Combine("images", id + ".png"));
+    }
+
+    // 寬圖（最寬 2:1，超過的部分置中裁掉）；沒有檔案或不是寬圖時回傳 null
+    public static Image LoadWide(string id)
+    {
+        string path = IconPath(id);
+        if (!File.Exists(path)) return null;
+        using (Image file = Image.FromFile(path))
+        {
+            if (file.Width <= file.Height) return null;
+            int width = Math.Min(file.Width, file.Height * 2);
+            var b = new Bitmap(width, file.Height, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(b))
+                g.DrawImage(file, new Rectangle(0, 0, width, file.Height), new Rectangle((file.Width - width) / 2, 0, width, file.Height), GraphicsUnit.Pixel);
+            return b;
+        }
     }
 
     // 讀取圖片並置中裁成正方形；沒有檔案或讀不了時回傳 null
@@ -3030,19 +3133,21 @@ static class Artwork
         return b;
     }
 
-    // 裁成正方形並縮放成 126x126
+    // 縮放成高 126、寬 126～252（寬圖保留到 2:1，超出的部分置中裁掉）
     public static Bitmap Fit(Bitmap source, Rectangle r)
     {
-        int side = Math.Min(r.Width, r.Height);
-        r = new Rectangle(r.X + (r.Width - side) / 2, r.Y + (r.Height - side) / 2, side, side);
-        var b = new Bitmap(126, 126, PixelFormat.Format32bppArgb);
+        int cropWidth = Math.Max(1, Math.Min(r.Width, r.Height * 2));
+        int cropHeight = Math.Min(r.Height, cropWidth);
+        r = new Rectangle(r.X + (r.Width - cropWidth) / 2, r.Y + (r.Height - cropHeight) / 2, cropWidth, cropHeight);
+        int width = Math.Max(126, (int)Math.Round(126.0 * cropWidth / cropHeight));
+        var b = new Bitmap(width, 126, PixelFormat.Format32bppArgb);
         using (Graphics g = Graphics.FromImage(b))
         using (var a = new ImageAttributes())
         {
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             a.SetWrapMode(WrapMode.TileFlipXY);
-            g.DrawImage(source, new Rectangle(0, 0, 126, 126), r.X, r.Y, r.Width, r.Height, GraphicsUnit.Pixel, a);
+            g.DrawImage(source, new Rectangle(0, 0, width, 126), r.X, r.Y, r.Width, r.Height, GraphicsUnit.Pixel, a);
         }
         return b;
     }
@@ -3054,6 +3159,7 @@ class CustomWindow : TimerWindow
     // 自動循環中：秒數回到起點繼續循環
     public override void ResetCountdown() { if (Loop && Clock.Running) Clock.Start(); else Clock.Stop(); }
     public readonly string Kind;
+    protected override bool CanWiden { get { return Kind == "custom"; } }
     public CustomWindow(Ini cfg, string id, int order)
         : base(cfg, id, cfg[id + ".title", "新計時器"], 30, order, Enumerable.Range(1, 5).Select(n => "快捷鍵 " + n).ToArray())
     {
@@ -3738,11 +3844,180 @@ static class AppIcon
     }
 }
 
+// 調色盤：色相條、飽和度與明度方塊、常用色、色碼輸入
+class ColorPicker : Form
+{
+    class Canvas : Control
+    {
+        public Canvas() { SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true); Cursor = Cursors.Cross; }
+    }
+
+    static readonly string[] Presets = {
+        "#1F2933", "#334E68", "#2F5D8C", "#3E7CB1", "#2C7A7B", "#3F7D58", "#6B8E4E", "#B7950B",
+        "#C9A227", "#C0703C", "#A8453B", "#8E3B5F", "#6B4C9A", "#4B4E91", "#8A8F98", "#F2F2F2" };
+
+    readonly Canvas field = new Canvas(), strip = new Canvas(), preview = new Canvas();
+    readonly TextBox hex = new TextBox { MaxLength = 7, CharacterCasing = CharacterCasing.Upper };
+    readonly Color original;
+    float hue, saturation, brightness;
+    bool syncing;
+
+    public Color Value { get { return FromHsv(hue, saturation, brightness); } }
+
+    public ColorPicker(Color color)
+    {
+        original = color;
+        Text = "選擇顏色";
+        Font = Ui.Normal; BackColor = Ui.Card; ForeColor = Ui.Bright;
+        FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false;
+        StartPosition = FormStartPosition.CenterParent;
+        int pad = Ui.S(16), width = Ui.S(296);
+        ClientSize = new Size(width + pad * 2, Ui.S(392));
+
+        field.Bounds = new Rectangle(pad, pad, width, Ui.S(176));
+        strip.Bounds = new Rectangle(pad, field.Bottom + Ui.S(12), width, Ui.S(18));
+        field.Paint += PaintField;
+        strip.Paint += PaintStrip;
+        field.MouseDown += PickField; field.MouseMove += PickField;
+        strip.MouseDown += PickHue; strip.MouseMove += PickHue;
+        Controls.Add(field); Controls.Add(strip);
+
+        int cell = width / 8, top = strip.Bottom + Ui.S(14);
+        for (int i = 0; i < Presets.Length; i++)
+        {
+            Color preset = ColorTranslator.FromHtml(Presets[i]);
+            var swatch = new Button { BackColor = preset, FlatStyle = FlatStyle.Flat, Bounds = new Rectangle(pad + i % 8 * cell, top + i / 8 * Ui.S(34), cell - Ui.S(6), Ui.S(28)) };
+            swatch.FlatAppearance.BorderSize = 0;
+            Ui.Clip(swatch, 8);
+            swatch.Click += delegate { Set(preset); };
+            Controls.Add(swatch);
+        }
+
+        preview.Bounds = new Rectangle(pad, top + Ui.S(78), Ui.S(96), Ui.S(30));
+        preview.Cursor = Cursors.Hand;
+        preview.Paint += PaintPreview;
+        preview.MouseDown += delegate(object sender, MouseEventArgs e) { if (e.X < preview.Width / 2) Set(original); };
+        Controls.Add(preview);
+        Controls.Add(Ui.Text("色碼", Ui.Normal, Ui.Dim, pad + Ui.S(112), preview.Top, Ui.S(44), preview.Height));
+        hex.Bounds = new Rectangle(pad + Ui.S(160), preview.Top + Ui.S(3), width - Ui.S(160), Ui.S(26));
+        Ui.Field(hex);
+        hex.TextChanged += delegate { Typed(); };
+        Controls.Add(hex);
+
+        var ok = new FlatButton { Text = "確定", DialogResult = DialogResult.OK, Bounds = new Rectangle(pad + width - Ui.S(192), preview.Bottom + Ui.S(16), Ui.S(90), Ui.S(32)) };
+        var cancel = new FlatButton { Text = "取消", DialogResult = DialogResult.Cancel, Bounds = new Rectangle(pad + width - Ui.S(90), ok.Top, Ui.S(90), Ui.S(32)) };
+        Controls.Add(ok); Controls.Add(cancel);
+        AcceptButton = ok; CancelButton = cancel;
+        Set(color);
+    }
+
+    protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Ui.DarkTitle(this); }
+
+    void Set(Color c)
+    {
+        hue = c.GetHue();
+        int max = Math.Max(c.R, Math.Max(c.G, c.B)), min = Math.Min(c.R, Math.Min(c.G, c.B));
+        saturation = max == 0 ? 0 : (max - min) / (float)max;
+        brightness = max / 255f;
+        Sync(true);
+    }
+
+    void Sync(bool writeHex)
+    {
+        if (writeHex)
+        {
+            syncing = true;
+            Color v = Value;
+            hex.Text = "#" + v.R.ToString("X2") + v.G.ToString("X2") + v.B.ToString("X2");
+            syncing = false;
+        }
+        field.Invalidate(); strip.Invalidate(); preview.Invalidate();
+    }
+
+    void Typed()
+    {
+        if (syncing) return;
+        string text = hex.Text.TrimStart('#');
+        int rgb;
+        if (text.Length != 6 || !int.TryParse(text, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out rgb)) return;
+        Color c = Color.FromArgb(255, Color.FromArgb(rgb));
+        hue = c.GetHue();
+        int max = Math.Max(c.R, Math.Max(c.G, c.B)), min = Math.Min(c.R, Math.Min(c.G, c.B));
+        saturation = max == 0 ? 0 : (max - min) / (float)max;
+        brightness = max / 255f;
+        Sync(false);
+    }
+
+    static float Clamp(float v) { return Math.Max(0, Math.Min(1, v)); }
+
+    void PickField(object sender, MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Left) return;
+        saturation = Clamp(e.X / (float)(field.Width - 1));
+        brightness = 1 - Clamp(e.Y / (float)(field.Height - 1));
+        Sync(true);
+    }
+
+    void PickHue(object sender, MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Left) return;
+        hue = Clamp(e.X / (float)(strip.Width - 1)) * 359.9f;
+        Sync(true);
+    }
+
+    void PaintField(object sender, PaintEventArgs e)
+    {
+        Rectangle r = field.ClientRectangle, wide = Rectangle.Inflate(r, 1, 1);
+        using (var pure = new SolidBrush(FromHsv(hue, 1, 1))) e.Graphics.FillRectangle(pure, r);
+        using (var white = new LinearGradientBrush(wide, Color.White, Color.FromArgb(0, Color.White), LinearGradientMode.Horizontal)) e.Graphics.FillRectangle(white, r);
+        using (var black = new LinearGradientBrush(wide, Color.FromArgb(0, Color.Black), Color.Black, LinearGradientMode.Vertical)) e.Graphics.FillRectangle(black, r);
+        Marker(e.Graphics, saturation * (r.Width - 1), (1 - brightness) * (r.Height - 1));
+    }
+
+    void PaintStrip(object sender, PaintEventArgs e)
+    {
+        Rectangle r = strip.ClientRectangle;
+        for (int x = 0; x < r.Width; x++)
+            using (var pen = new Pen(FromHsv(x * 359.9f / r.Width, 1, 1))) e.Graphics.DrawLine(pen, x, 0, x, r.Height);
+        Marker(e.Graphics, hue / 359.9f * (r.Width - 1), r.Height / 2f);
+    }
+
+    // 左半原本的顏色（點一下還原），右半新顏色
+    void PaintPreview(object sender, PaintEventArgs e)
+    {
+        int half = preview.Width / 2;
+        using (var before = new SolidBrush(original)) e.Graphics.FillRectangle(before, 0, 0, half, preview.Height);
+        using (var after = new SolidBrush(Value)) e.Graphics.FillRectangle(after, half, 0, preview.Width - half, preview.Height);
+    }
+
+    static void Marker(Graphics g, float x, float y)
+    {
+        float radius = Ui.S(7);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        using (var outer = new Pen(Color.FromArgb(150, 0, 0, 0), 4)) g.DrawEllipse(outer, x - radius, y - radius, radius * 2, radius * 2);
+        using (var inner = new Pen(Color.White, 2)) g.DrawEllipse(inner, x - radius, y - radius, radius * 2, radius * 2);
+    }
+
+    static Color FromHsv(float h, float s, float v)
+    {
+        int sector = (int)(h / 60) % 6;
+        float f = h / 60 - (int)(h / 60);
+        int hi = (int)Math.Round(v * 255), p = (int)Math.Round(v * (1 - s) * 255);
+        int q = (int)Math.Round(v * (1 - f * s) * 255), t = (int)Math.Round(v * (1 - (1 - f) * s) * 255);
+        if (sector == 0) return Color.FromArgb(hi, t, p);
+        if (sector == 1) return Color.FromArgb(q, hi, p);
+        if (sector == 2) return Color.FromArgb(p, hi, t);
+        if (sector == 3) return Color.FromArgb(p, q, hi);
+        if (sector == 4) return Color.FromArgb(t, p, hi);
+        return Color.FromArgb(hi, p, q);
+    }
+}
+
 class SettingsWindow : Form
 {
     static readonly string[][] Tabs = {
         new[] { "general", "一般" }, new[] { "custom", "自訂" }, new[] { "photo", "圖示" }, new[] { "note", "便箋" },
-        new[] { "screen", "畫面辨識" }, new[] { "nebron", "內布隆" }, new[] { "except", "例外" }, new[] { "options", "設定" }, new[] { "save", "儲存 / 備份" } };
+        new[] { "screen", "畫面辨識" }, new[] { "nebron", "內布隆" }, new[] { "options", "設定" }, new[] { "save", "儲存 / 備份" }, new[] { "about", "關於" } };
     static readonly string[][] Groups = {
         new[] { "area", "辨識區域" }, new[] { "titles", "輸出稱號" }, new[] { "synergy", "輔助稱號" }, new[] { "other", "其他功能" },
         new[] { "awakening", "覺醒" }, new[] { "moon", "諾亞" }, new[] { "reset", "重設 / 全域鍵" } };
@@ -3815,16 +4090,16 @@ class SettingsWindow : Form
             Controls.Add(b);
             x += w + Ui.S(4);
         }
-        var quit = new FlatButton { Text = "結束程式", ForeColor = Ui.Red, Bounds = new Rectangle(ClientSize.Width - Ui.S(112), Ui.S(8), Ui.S(96), Ui.S(30)) };
+        var quit = new FlatButton { Text = "關閉程式", ForeColor = Ui.Red, Bounds = new Rectangle(ClientSize.Width - Ui.S(112), Ui.S(8), Ui.S(96), Ui.S(30)) };
         quit.Click += delegate { Application.Exit(); };
         Controls.Add(quit);
         Controls.Add(new Panel { BackColor = Ui.Line, Bounds = new Rectangle(0, Ui.S(46), ClientSize.Width, 1) });
 
         if (tab == "general") General();
         else if (tab == "nebron") NebronPage();
-        else if (tab == "except") { Editor(Ui.S(16), ClientSize.Width - Ui.S(32)); ExceptPage(); }
         else if (tab == "options") { Editor(Ui.S(16), ClientSize.Width - Ui.S(32)); Options(); }
         else if (tab == "save") { Editor(Ui.S(16), ClientSize.Width - Ui.S(32)); Save(); }
+        else if (tab == "about") { Editor(Ui.S(16), ClientSize.Width - Ui.S(32)); About(); }
         else Customs();
         EndEditor();
         ResumeLayout();
@@ -3936,7 +4211,7 @@ class SettingsWindow : Form
     void Link(string url)
     {
         int h = Ui.S(24);
-        var l = new LinkLabel { Text = url, Font = Ui.Small, AutoSize = false, Bounds = new Rectangle(Ui.S(18), y, box.Width - Ui.S(36), h),
+        var l = new LinkLabel { Text = url, UseMnemonic = false, Font = Ui.Small, AutoSize = false, Bounds = new Rectangle(Ui.S(18), y, box.Width - Ui.S(36), h),
             LinkColor = Color.FromArgb(40, 130, 230), ActiveLinkColor = Color.FromArgb(230, 90, 60), BackColor = Color.Transparent };
         l.LinkClicked += delegate
         {
@@ -4032,8 +4307,8 @@ class SettingsWindow : Form
         b.Click += delegate
         {
             Cancel(); editing = true;
-            using (var d = new ColorDialog { Color = b.BackColor, FullOpen = true })
-                if (d.ShowDialog(this) == DialogResult.OK) { b.BackColor = d.Color; change(d.Color); }
+            using (var d = new ColorPicker(b.BackColor))
+                if (d.ShowDialog(this) == DialogResult.OK) { b.BackColor = d.Value; change(d.Value); }
             editing = false;
         };
         return b;
@@ -4110,6 +4385,7 @@ class SettingsWindow : Form
         }
         if (t.Id == "chowall") Note("開始倒數後會一直自動重複，連按兩次重設鍵才停止。");
 
+        if (t.Id == "chowall") ExceptSection(t.On);
         if (t.Id.StartsWith("moon_")) MoonRecognition(t);
         if (t.Id == "chowall" || t.Id == "dilation" || t.Id == "enc" || flow != null) Recognition(t.Id, flow != null ? "流水 60 秒" : t.Title);
         if (flow != null)
@@ -4261,7 +4537,7 @@ class SettingsWindow : Form
         }
         Section(t.Kind == "note" ? "便箋" : "圖片");
         if (t.Kind != "note")
-            Row("圖片", Make("從畫面裁切", 110, () => SetArt(t, CutIcon())), Make("選擇圖片檔", 110, () => SetArt(t, OpenImage())),
+            Row("圖片", Make("從畫面裁切", 110, () => SetArt(t, CutIcon(t))), Make("選擇圖片檔", 110, () => SetArt(t, OpenImage())),
                 Make("移除圖片", 90, () => { File.Delete(Program.UserIcon(t.Id)); t.ReloadArt(); Later(() => { }); }));
         Row(t.Kind == "note" ? "便箋顏色" : "無圖片時底色", ColorButton(t.Back, c => { t.Back = c; Later(() => { }); }));
         Appearance(t);
@@ -4330,20 +4606,19 @@ class SettingsWindow : Form
         Note("設定按鍵時按 Esc 可以清除。");
     }
 
-    // 版面與「一般」分頁相同：左側選副本、中間招式清單、右側設定
-    void ExceptPage()
+    // 超越欄設定裡的「例外」區塊
+    void ExceptSection(bool usable)
     {
-        bool usable = Find("chowall").On;
-        Section("基本設定");
+        Section("例外");
         Toggle master = Switch(cfg.Num("except.on", 0) != 0, on => { cfg.Set("except.on", on ? 1 : 0); cfg.Save(); });
         master.Enabled = usable;
         Row("啟用例外", master, Hint(usable ? "" : "需先啟用「超越欄」", 260));
-        Note("按下指定按鍵後，超越欄暫停偵測 0.8 秒，這段期間出現的超越圖示不會重置倒數。按鍵原本的功能照常。");
-        Section("指定按鍵");
+        Note("按下排除鍵後，超越欄暫停偵測 0.8 秒，這段期間出現的超越圖示不會重置倒數。按鍵原本的功能照常。");
         Keys("排除鍵", watcher.PauseKeys);
         Note("左鍵設定，右鍵清除，Esc 取消。");
     }
 
+    // 版面與「一般」分頁相同：左側選副本、中間招式清單、右側設定
     void NebronPage()
     {
         string dungeon = nebron.Engine.Dungeon;
@@ -4392,6 +4667,42 @@ class SettingsWindow : Form
             : "開始後：未爆彈 35 秒、推球 40 秒、敲地板 120 秒。\n之後分別為 60、80、240 秒。";
     }
 
+    void About()
+    {
+        Header("關於");
+        Section("艾爾之光計時器");
+        Note("不連網，資料存在程式資料夾。按視窗的 X 只會隱藏（照常計時），右鍵點圖示可重開；要完全關閉請按右上角「關閉程式」。\n若有偵測圖片異常，請嘗試重設偵測範圍及自行框選BUFF圖示");
+        Note("本軟體首次發布於");
+        Link("https://github.com/add1010751/ElswordTimer/releases");
+        Note("本軟體改作自以下原始著作");
+        Link("https://gall.dcinside.com/mgallery/board/view/?id=els&no=2631586&exception_mode=recommend&page=1");
+        Note("原始碼公開。若透過他人分享取得本軟體，請留意內容是否遭到惡意竄改。\n因他人惡意修改、散佈所造成的任何損害，作者概不負責。");
+    }
+
+    // 改完立即套用到所有懸浮框
+    void SetLook(string key, string value) { cfg.Set(key, value); cfg.Save(); act.LookChanged(); }
+
+    void AppearanceSection()
+    {
+        Section("懸浮框外觀設定");
+        bool wide = cfg["overlay.shape", "square"] == "wide";
+        FlatButton square = Make("方形 1:1", 110, () => { SetLook("overlay.shape", "square"); Later(() => { }); }),
+            oblong = Make("長方形 2:1", 110, () => { SetLook("overlay.shape", "wide"); Later(() => { }); });
+        square.Selected = !wide; oblong.Selected = wide;
+        Row("形狀", square, oblong);
+        Row("圓角大小", Number(cfg.Num("overlay.radius", 0), 0, TimerWindow.MaxRadius, 0, v => SetLook("overlay.radius", v.ToString(CultureInfo.InvariantCulture))),
+            Hint("0 為直角，" + TimerWindow.MaxRadius + " 最圓", 220));
+        Row("外框漸層", Switch(cfg.Num("overlay.gradient", 0) != 0, on => SetLook("overlay.gradient", on ? "1" : "0")));
+        Row("漸層顏色", BorderColor("overlay.border1", "#D6B828"), BorderColor("overlay.border2", "#3CDCFF"));
+        Row("漸層角度", Number(cfg.Num("overlay.angle", 45), 0, 359, 0, v => SetLook("overlay.angle", v.ToString(CultureInfo.InvariantCulture))), Hint("0–359 度", 120));
+        Note("長方形時圖片置中完整顯示、倒數疊在中央；圖示與便箋維持方形。裝備中的稱號仍顯示藍框。");
+    }
+
+    Control BorderColor(string key, string fallback)
+    {
+        return ColorButton(ColorTranslator.FromHtml(cfg[key, fallback]), c => SetLook(key, ColorTranslator.ToHtml(c)));
+    }
+
     void Options()
     {
         Header("設定");
@@ -4399,6 +4710,7 @@ class SettingsWindow : Form
         FlatButton light = Make("淺色", 100, () => SetTheme(false)), dark = Make("深色", 100, () => SetTheme(true));
         light.Selected = !Ui.Dark; dark.Selected = Ui.Dark;
         Row("配色", light, dark);
+        AppearanceSection();
         Section("懸浮圖示");
         Row("鎖定圖示位置", Switch(TimerWindow.Locked, on => { TimerWindow.Locked = on; cfg.Set("overlay.locked", on ? 1 : 0); cfg.Save(); }), Hint("避免不小心拖動", 260));
         Row("圖示不透明度 %", Number(cfg.Num("overlay.opacity", 100), 20, 100, 0, act.SetOpacity));
@@ -4406,13 +4718,7 @@ class SettingsWindow : Form
             Make("恢復預設", 100, () => { cfg.Set("overlay.back", ""); cfg.Save(); act.LookChanged(); Later(() => { }); }));
         Note("底色與透明度可在各計時器的「顯示」區單獨設定；沒設定底色的套用這裡。");
         Row("全部大小 %", Make("50", 60, () => ZoomAll(50)), Make("64", 60, () => ZoomAll(64)), Make("80", 60, () => ZoomAll(80)), Make("100", 60, () => ZoomAll(100)), Make("130", 60, () => ZoomAll(130)));
-        Section("關於");
-        Note("不連網，資料存在程式資料夾。按視窗的 X 只會隱藏（照常計時），右鍵點圖示可重開；要完全關閉請按右上角「結束程式」。\n若有偵測圖片異常，請嘗試重設偵測範圍及自行框選BUFF圖示");
-        Note("本軟體首次發布於");
-        Link("https://github.com/add1010751/ElswordTimer/releases");
-        Note("本軟體改作自以下原始著作");
-        Link("https://gall.dcinside.com/mgallery/board/view/?id=els&no=2631586&exception_mode=recommend&page=1");
-        Note("原始碼公開。若透過他人分享取得本軟體，請留意內容是否遭到惡意竄改。\n因他人惡意修改、散佈所造成的任何損害，作者概不負責。");
+
     }
 
     void SetTheme(bool dark)
@@ -4433,6 +4739,8 @@ class SettingsWindow : Form
         Section("備份");
         Note("設定會自動儲存。備份包含設定檔、圖示和 captures 資料夾裡的擷取圖片，存在 backup 資料夾。");
         Row("備份", Make("儲存", 120, SaveBackup));
+        Row("ZIP", Make("匯出 ZIP", 120, ExportZip), Make("匯入 ZIP", 120, ImportZip));
+        Note("匯出目前的設定與圖片。匯入會新增一筆備份，可選擇立即還原。自訂音效檔只記錄路徑，不會打包。");
         List<string> saved = Backup.List();
         Section("還原（" + saved.Count + "）");
         if (saved.Count == 0) Note("目前沒有備份。");
@@ -4444,16 +4752,36 @@ class SettingsWindow : Form
                 if (MessageBox.Show(this, "要還原這份備份嗎？目前的設定會被取代，程式會重新啟動。", Text, MessageBoxButtons.YesNo) != DialogResult.Yes) return;
                 Backup.Restore(from);
                 act.Restart();
-            }));
+            }), Make("移除", 90, () => RemoveBackup(from)));
         }
     }
 
-    void BackupRow(string name, Control restore)
+    void RemoveBackup(string path)
+    {
+        editing = true;
+        bool yes = MessageBox.Show(this, "要移除備份「" + Path.GetFileName(path) + "」嗎？移除後無法復原。", Text,
+            MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+        editing = false;
+        if (!yes) return;
+        try { Backup.Remove(path); }
+        catch (IOException e) { RemoveFailed(e); }
+        catch (UnauthorizedAccessException e) { RemoveFailed(e); }
+        Later(() => { });
+    }
+    void RemoveFailed(Exception e)
+    {
+        Log.Write("backup_remove_failed", "error=" + e.Message);
+        MessageBox.Show(this, "移除失敗：" + e.Message, Text);
+    }
+
+    void BackupRow(string name, Control restore, Control remove)
     {
         box.Dividers.Add(y); y += Ui.S(7);
-        box.Controls.Add(Ui.Text(name, Ui.Normal, Ui.Bright, Ui.S(18), y, box.Width - Ui.S(144), Ui.S(32)));
-        restore.Location = new Point(box.Width - Ui.S(18) - restore.Width, y);
+        remove.Location = new Point(box.Width - Ui.S(18) - remove.Width, y);
+        restore.Location = new Point(remove.Left - Ui.S(8) - restore.Width, y);
+        box.Controls.Add(Ui.Text(name, Ui.Normal, Ui.Bright, Ui.S(18), y, restore.Left - Ui.S(26), Ui.S(32)));
         box.Controls.Add(restore);
+        box.Controls.Add(remove);
         y += Ui.S(38);
     }
 
@@ -4487,6 +4815,46 @@ class SettingsWindow : Form
         MessageBox.Show(this, "備份失敗：" + e.Message, Text);
     }
 
+    void ExportZip()
+    {
+        editing = true;
+        using (var d = new SaveFileDialog { Filter = "ZIP 壓縮檔|*.zip", DefaultExt = "zip",
+            FileName = "ElswordTimer_" + DateTime.Now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture) })
+            if (d.ShowDialog(this) == DialogResult.OK) RunZip("匯出", () =>
+            {
+                Backup.Export(d.FileName);
+                MessageBox.Show(this, "已匯出到：\n" + d.FileName, Text);
+            });
+        editing = false;
+    }
+
+    void ImportZip()
+    {
+        editing = true;
+        using (var d = new OpenFileDialog { Filter = "ZIP 壓縮檔|*.zip" })
+            if (d.ShowDialog(this) == DialogResult.OK) RunZip("匯入", () =>
+            {
+                string added = Backup.Import(d.FileName);
+                if (MessageBox.Show(this, "已匯入為備份「" + Path.GetFileName(added) + "」。\n要現在還原嗎？目前的設定會被取代，程式會重新啟動。", Text,
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                Backup.Restore(added);
+                act.Restart();
+            });
+        editing = false;
+        Later(() => { });
+    }
+
+    void RunZip(string action, Action work)
+    {
+        try { work(); }
+        catch (Exception e)
+        {
+            if (!(e is IOException || e is UnauthorizedAccessException || e is InvalidDataException || e is ArgumentException || e is NotSupportedException)) throw;
+            Log.Write("zip_failed", "action=" + action + " error=" + e.Message);
+            MessageBox.Show(this, action + "失敗：" + e.Message, Text);
+        }
+    }
+
     // ---- 圖片與框選 ----
     void SetArt(CustomWindow t, Bitmap b)
     {
@@ -4496,10 +4864,12 @@ class SettingsWindow : Form
         t.ReloadArt();
         Later(() => { });
     }
-    Bitmap CutIcon()
+    Bitmap CutIcon(CustomWindow t)
     {
         Bitmap icon = null;
-        Pick("請在要當作圖示的圖片內側拖曳（會裁成正方形 / Esc：取消）", true, (shot, r) => { if (!r.IsEmpty) icon = Artwork.Fit(shot, r); });
+        bool wide = t.Kind == "custom" && cfg["overlay.shape", ""] == "wide";
+        string guide = "請在要當作圖示的圖片內側拖曳（" + (wide ? "最寬 2:1" : "會裁成正方形") + " / Esc：取消）";
+        Pick(guide, !wide, (shot, r) => { if (!r.IsEmpty) icon = Artwork.Fit(shot, r); }, 12);
         return icon;
     }
     Bitmap OpenImage()
@@ -4650,6 +5020,66 @@ static class Backup
         return to;
     }
     public static List<string> List() { return Directory.Exists(Root) ? Directory.GetDirectories(Root).OrderByDescending(Directory.GetCreationTime).ToList() : new List<string>(); }
+    public static void Remove(string path) { Directory.Delete(path, true); }
+
+    // ZIP 裡只接受備份會產生的檔案，擋掉 ..\ 之類的路徑
+    static readonly Regex ZipEntry = new Regex(@"^(config\.txt|user_[^/:]+_match\.png|(images/(Horary/)?|captures/)[^/:]+\.png)$", RegexOptions.IgnoreCase);
+    const int MaxEntries = 500;
+    const long MaxBytes = 100L * 1024 * 1024;
+
+    static string TempFolder() { return Path.Combine(Path.GetTempPath(), "ElswordTimer_" + Guid.NewGuid().ToString("N")); }
+
+    public static void Export(string zipPath)
+    {
+        string temp = TempFolder();
+        try
+        {
+            string files = Path.Combine(temp, "files"), packed = Path.Combine(temp, "out.zip");
+            Copy(Program.PathOf(""), files);
+            using (ZipArchive zip = ZipFile.Open(packed, ZipArchiveMode.Create))
+                foreach (string f in Directory.GetFiles(files, "*", SearchOption.AllDirectories))
+                    zip.CreateEntryFromFile(f, f.Substring(files.Length + 1).Replace('\\', '/'));
+            File.Copy(packed, zipPath, true);
+        }
+        finally { if (Directory.Exists(temp)) Directory.Delete(temp, true); }
+    }
+
+    // 解壓成一筆新備份，回傳資料夾路徑；不會動到目前的設定
+    public static string Import(string zipPath)
+    {
+        string temp = TempFolder();
+        try
+        {
+            Directory.CreateDirectory(temp);
+            using (ZipArchive zip = ZipFile.OpenRead(zipPath)) Extract(zip, temp);
+            if (!File.Exists(Path.Combine(temp, "config.txt"))) throw new InvalidDataException("這個 ZIP 不是本軟體的備份（缺少 config.txt）。");
+            string name = Path.GetFileNameWithoutExtension(zipPath);
+            if (NameError(name) != null) name = "import_" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff", CultureInfo.InvariantCulture);
+            string to = Path.Combine(Root, name);
+            Copy(temp, to);
+            return to;
+        }
+        finally { if (Directory.Exists(temp)) Directory.Delete(temp, true); }
+    }
+
+    static void Extract(ZipArchive zip, string to)
+    {
+        if (zip.Entries.Count > MaxEntries) throw new InvalidDataException("ZIP 內的檔案太多。");
+        long total = 0;
+        var buffer = new byte[65536];
+        foreach (ZipArchiveEntry entry in zip.Entries)
+        {
+            string name = entry.FullName.Replace('\\', '/');
+            if (!ZipEntry.IsMatch(name)) continue;
+            string target = Path.Combine(to, name.Replace('/', Path.DirectorySeparatorChar));
+            Directory.CreateDirectory(Path.GetDirectoryName(target));
+            using (Stream input = entry.Open())
+            using (FileStream output = File.Create(target))
+                for (int read; (read = input.Read(buffer, 0, buffer.Length)) > 0; output.Write(buffer, 0, read))
+                    if ((total += read) > MaxBytes) throw new InvalidDataException("ZIP 解壓後太大。");
+        }
+    }
+
     public static void Restore(string from)
     {
         if (Directory.Exists(Program.CapturesDir))
@@ -4757,7 +5187,7 @@ class App : ApplicationContext
             Add = AddCustom, Remove = RemoveCustom, RecognitionChanged = RecognitionChanged,
             PetOn = PetOn, SetPet = on => { cfg.Set("pet.on", on ? 1 : 0); cfg.Save(); ApplySwitches(); },
             SetOpacity = v => { cfg.Set("overlay.opacity", v); cfg.Save(); foreach (TimerWindow t in timers) t.ApplyLook(); },
-            LookChanged = () => { foreach (TimerWindow t in timers) t.ApplyLook(); },
+            LookChanged = () => { foreach (TimerWindow t in timers) t.ApplyLook(); shown = ShownForms(); },
             Restart = () => { restoring = true; Program.RestartOnExit = true; Application.Exit(); }
         }, nebron);
         ApplySwitches();
