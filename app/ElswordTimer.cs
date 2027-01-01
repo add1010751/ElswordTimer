@@ -3940,8 +3940,18 @@ class SettingsWindow : Form
             LinkColor = Color.FromArgb(40, 130, 230), ActiveLinkColor = Color.FromArgb(230, 90, 60), BackColor = Color.Transparent };
         l.LinkClicked += delegate
         {
-            try { Process.Start("explorer.exe", url); }
-            catch (Win32Exception e) { Log.Write("open_link_failed", "error=" + e.Message); }
+            // explorer 遇到帶 ? & = 的網址會改開資料夾，所以先寫成捷徑檔再交給它開
+            try
+            {
+                string shortcut = Path.Combine(Path.GetTempPath(), "ElswordTimer_link.url");
+                File.WriteAllText(shortcut, "[InternetShortcut]\r\nURL=" + url + "\r\n");
+                Process.Start("explorer.exe", "\"" + shortcut + "\"");
+            }
+            catch (Exception e)
+            {
+                if (!(e is Win32Exception || e is IOException || e is UnauthorizedAccessException)) throw;
+                Log.Write("open_link_failed", "error=" + e.Message);
+            }
         };
         box.Controls.Add(l);
         y += h + Ui.S(4);
@@ -4398,7 +4408,7 @@ class SettingsWindow : Form
         Row("全部大小 %", Make("50", 60, () => ZoomAll(50)), Make("64", 60, () => ZoomAll(64)), Make("80", 60, () => ZoomAll(80)), Make("100", 60, () => ZoomAll(100)), Make("130", 60, () => ZoomAll(130)));
         Section("關於");
         Note("不連網，資料存在程式資料夾。按視窗的 X 只會隱藏（照常計時），右鍵點圖示可重開；要完全關閉請按右上角「結束程式」。\n若有偵測圖片異常，請嘗試重設偵測範圍及自行框選BUFF圖示");
-        Note("本軟體發布於");
+        Note("本軟體首次發布於");
         Link("https://github.com/add1010751/ElswordTimer/releases");
         Note("本軟體改作自以下原始著作");
         Link("https://gall.dcinside.com/mgallery/board/view/?id=els&no=2631586&exception_mode=recommend&page=1");
