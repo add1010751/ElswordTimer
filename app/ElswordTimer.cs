@@ -624,7 +624,7 @@ class TimerWindow : Form
         StartPosition = FormStartPosition.Manual;
         Location = new Point((int)cfg.Num(id + ".x", 600 + order % 7 * (Side + 6)), (int)cfg.Num(id + ".y", 100 + order / 7 * (Side + 6)));
         MinimumSize = new Size(1, 1);
-        Zoom = (float)Math.Max(0.5, Math.Min(2, cfg.Num(id + ".zoom", cfg.Num("zoom", 1))));
+        Zoom = (float)Math.Max(0.5, Math.Min(2, cfg.Num(id + ".zoom", 1)));
         ApplyZoom();
         Recenter(order);
         TopMost = true; ShowInTaskbar = false; DoubleBuffered = true; BackColor = Color.Black;
@@ -2595,11 +2595,6 @@ class ScreenWatcher
         double saved = cfg.Num("chowall.scale", 0);
         locked = ScreenTarget.ValidScale(saved);
         knownScale = locked ? saved : 1;
-        if (saved != 0 && !locked) // 舊版框選過大時會存下壞掉的比例，立即清掉
-        {
-            Log.Write("scale_reset", "saved=" + saved.ToString(CultureInfo.InvariantCulture));
-            cfg.Set("chowall.scale", 0); cfg.Save();
-        }
         UseScale(knownScale);
         ApplyLevels();
         ApplyArea();
@@ -4408,7 +4403,7 @@ class SettingsWindow : Form
     {
         if (!number) Section("畫面辨識");
         bool mine = Program.HasUserMatch(id);
-        var items = new List<Control> { Make(mine ? "已自訂，重新擷取" : "擷取辨識圖", 170,
+        var items = new List<Control> { Make(mine ? "已自訂，重新擷取" : "改用自己擷取", 170,
             () => CaptureImage(id, number ? "只框住寵物道具剛使用時的黃色數字，盡量貼齊（Esc：取消）" : "沿圖示外框拖曳框選「" + name + "」（Esc：取消）")) };
         if (mine) items.Add(Make("還原預設", 100, () => { File.Delete(Program.UserMatch(id)); watcher.Reload(0); Later(() => { }); }));
         MatchImage(id, number ? "目前數字圖" : "目前辨識圖");
@@ -5000,8 +4995,7 @@ class SettingsWindow : Form
 static class Backup
 {
     static string Root { get { return Program.PathOf("backup"); } }
-    // user_*_match.png 是舊版備份的位置，還原後啟動時會搬進 captures
-    static IEnumerable<string> Mine(string from) { return Directory.GetFiles(from, "user_*_match.png").Concat(new[] { Path.Combine(from, "config.txt") }).Where(File.Exists); }
+    static IEnumerable<string> Mine(string from) { return new[] { Path.Combine(from, "config.txt") }.Where(File.Exists); }
     static readonly string[] Folders = { "images", Path.Combine("images", "Horary"), "captures" };
 
     public static string NameError(string name)
@@ -5023,7 +5017,7 @@ static class Backup
     public static void Remove(string path) { Directory.Delete(path, true); }
 
     // ZIP 裡只接受備份會產生的檔案，擋掉 ..\ 之類的路徑
-    static readonly Regex ZipEntry = new Regex(@"^(config\.txt|user_[^/:]+_match\.png|(images/(Horary/)?|captures/)[^/:]+\.png)$", RegexOptions.IgnoreCase);
+    static readonly Regex ZipEntry = new Regex(@"^(config\.txt|(images/(Horary/)?|captures/)[^/:]+\.png)$", RegexOptions.IgnoreCase);
     const int MaxEntries = 500;
     const long MaxBytes = 100L * 1024 * 1024;
 
@@ -5384,40 +5378,20 @@ static class Program
             Application.ThreadException += (s, e) => Crash(e.Exception);
             AppDomain.CurrentDomain.UnhandledException += (s, e) => Crash(e.ExceptionObject as Exception);
             Log.Start();
-            Migrate();
+            Directory.CreateDirectory(CapturesDir);
             Quarantine();
             Application.Run(new App(args.Contains("--overlay-only")));
         }
         if (RestartOnExit) Process.Start(Application.ExecutablePath);
     }
 
-    // 已在執行：請它顯示設定視窗；沒有回應（舊版或卡住）就告訴使用者怎麼處理
+    // 已在執行：請它顯示設定視窗；沒有回應（卡住）就告訴使用者怎麼處理
     static void WakeRunning()
     {
         ShowReply.Reset();
         ShowRequest.Set();
         if (ShowReply.WaitOne(3000)) return;
         MessageBox.Show("艾爾之光計時器已在背景執行，但沒有回應。\n請在工作管理員結束它之後再開啟。", "艾爾之光計時器");
-    }
-
-    // 舊版把辨識圖放在程式資料夾、自訂圖示放在 images，啟動時搬進 captures
-    static void Migrate()
-    {
-        Directory.CreateDirectory(CapturesDir);
-        foreach (string old in Directory.GetFiles(PathOf(""), "user_*_match.png")) Move(old, Path.Combine(CapturesDir, Path.GetFileName(old).Substring("user_".Length)));
-        if (!Directory.Exists(PathOf("images"))) return;
-        foreach (string old in Directory.GetFiles(PathOf("images"), "custom*.png")) Move(old, Path.Combine(CapturesDir, Path.GetFileName(old)));
-    }
-    static void Move(string from, string to)
-    {
-        try
-        {
-            File.Delete(to);
-            File.Move(from, to);
-            Log.Write("image_moved", "file=" + Path.GetFileName(to));
-        }
-        catch (IOException e) { Log.Write("move_failed", "file=" + Path.GetFileName(from) + " error=" + e.Message); }
-        catch (UnauthorizedAccessException e) { Log.Write("move_failed", "file=" + Path.GetFileName(from) + " error=" + e.Message); }
     }
 
     // 讀不出來的自訂辨識圖改名保留，避免每次啟動都失敗
