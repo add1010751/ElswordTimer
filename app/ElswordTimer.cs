@@ -3776,7 +3776,7 @@ class SettingsWindow : Form
     {
         this.nebron = nebron;
         this.cfg = cfg; this.timers = timers; this.watcher = watcher; this.titleSwitch = titleSwitch; this.global = global; this.act = act;
-        Text = "艾爾之光計時器";
+        Text = "艾爾之光計時器 v1.0";
         if (AppIcon.Current != null) Icon = AppIcon.Current;
         Font = Ui.Normal;
         FormBorderStyle = FormBorderStyle.FixedSingle;
