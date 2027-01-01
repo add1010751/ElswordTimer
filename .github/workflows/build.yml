@@ -19,7 +19,7 @@ jobs:
       - name: Compile
         shell: cmd
         working-directory: app
-        run: '"%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /win32manifest:admin.manifest /win32icon:app.ico /r:System.Windows.Forms.dll /r:System.Drawing.dll /out:ElswordTimer.exe ElswordTimer.cs'
+        run: '"%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /win32manifest:admin.manifest /win32icon:app.ico /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /out:ElswordTimer.exe ElswordTimer.cs'
 
       - name: Package
         shell: pwsh
