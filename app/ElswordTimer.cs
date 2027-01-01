@@ -570,7 +570,7 @@ class TimerWindow : Form
         wideArt = Artwork.LoadWide(Id);
         fill = CustomFill != "" ? ColorTranslator.FromHtml(CustomFill)
             : label ? ColorTranslator.FromHtml(cfg[Id + ".back", "#2F5D8C"]) : Color.Black;
-        face = label && (CustomFill != "" || BackAlpha < 100) ? Artwork.Label(Title, fill, true) : icon;
+        face = label && (CustomFill != "" || BackAlpha < 100 || TextPercent != 100) ? Artwork.Label(Title, fill, true, (float)(TextPercent / 100)) : icon;
     }
     protected virtual double ShownRemaining { get { return Clock.Remaining; } }
     protected virtual double ShownElapsed { get { return Clock.Elapsed; } }
@@ -585,6 +585,10 @@ class TimerWindow : Form
     public bool Bordered { get { return cfg.Num(Id + ".border", 1) != 0; } set { cfg.Set(Id + ".border", value ? 1 : 0); cfg.Save(); ApplyLook(); } }
     // 外框佔用的寬度；裝備中的稱號一律顯示藍框
     protected int Edge { get { return Bordered || Equipped ? Frame : 0; } }
+    public double TextPercent { get { return Math.Max(50, Math.Min(130, cfg.Num(Id + ".textsize", 100))); } }
+    public void SetTextPercent(double percent) { cfg.Set(Id + ".textsize", percent); cfg.Save(); ApplyLook(); }
+    protected virtual bool MaskByDefault { get { return true; } }
+    public bool Masked { get { return cfg.Num(Id + ".mask", MaskByDefault ? 1 : 0) != 0; } set { cfg.Set(Id + ".mask", value ? 1 : 0); cfg.Save(); Invalidate(); } }
     public void ClearFill() { cfg.Set(Id + ".fill", ""); cfg.Set(Id + ".fillalpha", ""); cfg.Save(); ApplyLook(); }
 
     // 底色要半透明時改用逐像素透明視窗；系統不支援就退回不透明
@@ -855,9 +859,10 @@ class TimerWindow : Form
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
         if (!Clock.Running) { DrawIcon(g, 1); return; }
-        DrawIcon(g, Shaded ? 0.22f : 1);
+        bool mask = Shaded && Masked;
+        DrawIcon(g, mask ? 0.22f : 1);
         float sweep = (float)(ShownElapsed * 360);
-        if (Shaded && sweep > 0.5f)
+        if (mask && sweep > 0.5f)
             using (var pie = new GraphicsPath())
             {
                 pie.AddPie(BoxWidth / 2f - Side * 1.5f, -Side, Side * 3, Side * 3, -90, sweep);
@@ -874,7 +879,7 @@ class TimerWindow : Form
             string number = Math.Ceiling(ShownRemaining).ToString();
             float size = number.Length <= 2 ? 0.55f : number.Length == 3 ? 0.42f : 0.32f;
             sf.FormatFlags = StringFormatFlags.NoWrap;
-            path.AddString(number, FontFamily.GenericSansSerif, (int)FontStyle.Bold, Side * size, new Rectangle((BoxWidth - Side) / 2, 0, Side, NumberHeight), sf);
+            path.AddString(number, FontFamily.GenericSansSerif, (int)FontStyle.Bold, Side * size * (float)(TextPercent / 100), new Rectangle(BoxWidth / 2 - Side, 0, Side * 2, NumberHeight), sf);
             g.DrawPath(pen, path); g.FillPath(brush, path);
         }
     }
@@ -3118,11 +3123,11 @@ static class Artwork
     }
 
     // clear：底色由懸浮視窗另外畫，這裡只畫文字
-    public static Bitmap Label(string title, Color back, bool clear)
+    public static Bitmap Label(string title, Color back, bool clear, float scale = 1)
     {
         var b = new Bitmap(126, 126, PixelFormat.Format32bppArgb);
         using (Graphics g = Graphics.FromImage(b))
-        using (var f = new Font("Microsoft JhengHei UI", title.Length <= 2 ? 44 : title.Length <= 4 ? 30 : 22, FontStyle.Bold, GraphicsUnit.Pixel))
+        using (var f = new Font("Microsoft JhengHei UI", title.Length <= 2 ? Math.Min(44 * scale, 50) : (title.Length <= 4 ? 30 : 22) * scale, FontStyle.Bold, GraphicsUnit.Pixel))
         using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
         {
             g.Clear(clear ? Color.Transparent : back);
@@ -3653,6 +3658,7 @@ class NebronEngine
 // 內布隆的一個招式：外觀與其他計時器相同，倒數內容由 NebronEngine 決定
 class PatternWindow : TimerWindow
 {
+    protected override bool MaskByDefault { get { return false; } } // 內布隆預設不蓋遮罩
     public readonly string Dungeon, Pattern;
     readonly NebronEngine engine;
     public static bool Master = true; // 內布隆總開關
@@ -4498,6 +4504,8 @@ class SettingsWindow : Form
             Make("恢復預設", 100, () => { t.ClearFill(); Later(() => { }); }));
         Row("底色不透明度 %", Number(t.BackAlpha, 0, 100, 0, t.SetFillAlpha), Hint("0 為全透明", 120));
         Row("數字顏色", ColorButton(t.Tint, c => t.Tint = c));
+        Row("文字大小 %", Number(t.TextPercent, 50, 130, 0, t.SetTextPercent));
+        if (!(t is CycleWindow)) Row("黑色遮罩", Switch(t.Masked, on => t.Masked = on), Hint("倒數時圖示變暗", 260)); // 星辰預言本來就沒有遮罩
         Toggle border = Switch(t.Bordered, on => t.Bordered = on);
         if (t.Direction != null) Row("顯示外框", border, Hint("裝備中仍顯示藍框", 260)); // 只有稱號有裝備狀態
         else Row("顯示外框", border);
