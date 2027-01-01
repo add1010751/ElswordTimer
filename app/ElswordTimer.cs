@@ -3776,7 +3776,7 @@ class SettingsWindow : Form
     {
         this.nebron = nebron;
         this.cfg = cfg; this.timers = timers; this.watcher = watcher; this.titleSwitch = titleSwitch; this.global = global; this.act = act;
-        Text = "艾爾之光計時器 v1.0";
+        Text = "艾爾之光計時器 v1.0.0";
         if (AppIcon.Current != null) Icon = AppIcon.Current;
         Font = Ui.Normal;
         FormBorderStyle = FormBorderStyle.FixedSingle;
@@ -4252,9 +4252,9 @@ class SettingsWindow : Form
     void AreaPage()
     {
         Header("辨識區域");
-        Section("增益欄");
-        Note("框選增益圖示出現的範圍，可抓寬一些。移動遊戲視窗後需重新框選。");
-        Row("增益欄", Make(watcher.AreaSet ? "已框選，重新框選" : "框選區域", 170, () => PickArea("請拖曳框選增益圖示出現的整個區域（Esc：搜尋整個畫面）", watcher.SetArea, 60)));
+        Section("BUFF欄");
+        Note("框選BUFF圖示出現的範圍，可抓寬一些。移動遊戲視窗後需重新框選。");
+        Row("BUFF欄", Make(watcher.AreaSet ? "已框選，重新框選" : "框選區域", 170, () => PickArea("請拖曳框選增益圖示出現的整個區域（Esc：搜尋整個畫面）", watcher.SetArea, 60)));
         AreaPreview("area", watcher.AreaSet, "尚未框選，目前搜尋整個主螢幕。");
         Section("寵物欄");
         PetArea();
@@ -4382,7 +4382,7 @@ class SettingsWindow : Form
         Note("底色與透明度可在各計時器的「顯示」區單獨設定；沒設定底色的套用這裡。");
         Row("全部大小 %", Make("50", 60, () => ZoomAll(50)), Make("64", 60, () => ZoomAll(64)), Make("80", 60, () => ZoomAll(80)), Make("100", 60, () => ZoomAll(100)), Make("130", 60, () => ZoomAll(130)));
         Section("關於");
-        Note("不連網，資料存在程式資料夾。按視窗的 X 只會隱藏（照常計時），右鍵點圖示可重開；要完全關閉請按右上角「結束程式」。");
+        Note("不連網，資料存在程式資料夾。按視窗的 X 只會隱藏（照常計時），右鍵點圖示可重開；要完全關閉請按右上角「結束程式」。\n若有偵測圖片異常，請嘗試重設偵測範圍及自行框選BUFF圖示");
     }
 
     void SetTheme(bool dark)
