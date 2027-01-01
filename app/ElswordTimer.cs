@@ -582,6 +582,9 @@ class TimerWindow : Form
     public Color Fill { get { return fill; } }
     public void SetFill(Color color) { cfg.Set(Id + ".fill", ColorTranslator.ToHtml(color)); cfg.Save(); ApplyLook(); }
     public void SetFillAlpha(double percent) { cfg.Set(Id + ".fillalpha", percent); cfg.Save(); ApplyLook(); }
+    public bool Bordered { get { return cfg.Num(Id + ".border", 1) != 0; } set { cfg.Set(Id + ".border", value ? 1 : 0); cfg.Save(); ApplyLook(); } }
+    // 外框佔用的寬度；裝備中的稱號一律顯示藍框
+    protected int Edge { get { return Bordered || Equipped ? Frame : 0; } }
     public void ClearFill() { cfg.Set(Id + ".fill", ""); cfg.Set(Id + ".fillalpha", ""); cfg.Save(); ApplyLook(); }
 
     // 底色要半透明時改用逐像素透明視窗；系統不支援就退回不透明
@@ -706,7 +709,7 @@ class TimerWindow : Form
         using (var a = new ImageAttributes())
         {
             a.SetColorMatrix(new ColorMatrix { Matrix00 = brightness, Matrix11 = brightness, Matrix22 = brightness });
-            var inner = new Rectangle(Frame, Frame, BoxWidth - Frame * 2, Side - Frame * 2);
+            var inner = new Rectangle(Edge, Edge, BoxWidth - Edge * 2, Side - Edge * 2);
             // 底色直接覆蓋（不疊加透明度）；至少保留 1，完全透明時仍可拖曳
             var color = Color.FromArgb(Math.Max(1, BackAlpha * 255 / 100), (int)(fill.R * brightness), (int)(fill.G * brightness), (int)(fill.B * brightness));
             g.CompositingMode = CompositingMode.SourceCopy;
@@ -734,6 +737,7 @@ class TimerWindow : Form
 
     void DrawFrame(Graphics g)
     {
+        if (Edge == 0) return;
         Color edge = Equipped ? Color.FromArgb(60, 220, 255) : Color.FromArgb(214, 184, 40);
         bool gradient = Gradient && !Equipped; // 裝備中的稱號維持藍框方便辨認
         int w = BoxWidth, radius = Radius;
@@ -1052,7 +1056,7 @@ class FlowWindow : TimerWindow
 
     protected override void DrawExtra(Graphics g)
     {
-        var bar = new Rectangle(Frame, Side - Frame - 17, BoxWidth - Frame * 2, 17);
+        var bar = new Rectangle(Edge, Side - Edge - 17, BoxWidth - Edge * 2, Edge == 0 ? 18 : 17); // 無外框時多蓋 1 像素，避免下緣露底色
         using (var back = new SolidBrush(Color.FromArgb(215, 8, 12, 20))) g.FillRectangle(back, bar);
         if (!buff.Running)
         {
@@ -4403,7 +4407,7 @@ class SettingsWindow : Form
     {
         if (!number) Section("畫面辨識");
         bool mine = Program.HasUserMatch(id);
-        var items = new List<Control> { Make(mine ? "已自訂，重新擷取" : "改用自己擷取", 170,
+        var items = new List<Control> { Make(mine ? "已自訂，重新擷取" : "擷取辨識圖", 170,
             () => CaptureImage(id, number ? "只框住寵物道具剛使用時的黃色數字，盡量貼齊（Esc：取消）" : "沿圖示外框拖曳框選「" + name + "」（Esc：取消）")) };
         if (mine) items.Add(Make("還原預設", 100, () => { File.Delete(Program.UserMatch(id)); watcher.Reload(0); Later(() => { }); }));
         MatchImage(id, number ? "目前數字圖" : "目前辨識圖");
@@ -4494,6 +4498,9 @@ class SettingsWindow : Form
             Make("恢復預設", 100, () => { t.ClearFill(); Later(() => { }); }));
         Row("底色不透明度 %", Number(t.BackAlpha, 0, 100, 0, t.SetFillAlpha), Hint("0 為全透明", 120));
         Row("數字顏色", ColorButton(t.Tint, c => t.Tint = c));
+        Toggle border = Switch(t.Bordered, on => t.Bordered = on);
+        if (t.Direction != null) Row("顯示外框", border, Hint("裝備中仍顯示藍框", 260)); // 只有稱號有裝備狀態
+        else Row("顯示外框", border);
         Section("音效");
         SoundRows(t.Id, twoSounds ? "15 秒結束音效" : "結束音效");
         if (twoSounds) SoundRows(t.Id + ".buff", "60 秒結束音效");
