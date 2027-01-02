@@ -1650,6 +1650,7 @@ class WindWindow : TimerWindow
     public bool Scan { get { return cfg.Num(Id + ".scan", 1) != 0; } set { cfg.Set(Id + ".scan", value ? 1 : 0); cfg.Save(); seen.Stop(); Invalidate(); } }
     public double ScanSeconds { get { return seen.Duration; } }
     public void SetScanSeconds(double seconds) { seen.Duration = seconds; cfg.Set(Id + ".scanseconds", seconds); cfg.Save(); }
+    public override void KeyPressed(int key) { if (HasKey(key)) Clock.Start(); } // 倒數中再按就重新開始
     public void ScreenSeen() { if (Scan && !seen.Running) seen.Start(); } // 倒數中不重新開始
 
     protected override bool Showing { get { return Scan ? seen.Running : Clock.Running; } }
@@ -5348,7 +5349,7 @@ class SettingsWindow : Form
     void WindRows(WindWindow t)
     {
         Row("畫面辨識", Switch(t.Scan, on => { t.Scan = on; act.Toggle(t, t.On); Later(() => { }); }), Hint("開啟後兩段倒數：上方辨識、下方按鍵", 300));
-        Row("按鍵秒數", Number(t.Clock.Duration, 1, 3600, 1, t.SetSeconds), Hint("預設 15"));
+        Row("按鍵秒數", Number(t.Clock.Duration, 1, 3600, 1, t.SetSeconds), Hint("預設 15，倒數中再按會重新開始", 300));
         if (t.Scan) Row("辨識秒數", Number(t.ScanSeconds, 1, 3600, 1, t.SetScanSeconds), Hint("預設 15"));
     }
 
