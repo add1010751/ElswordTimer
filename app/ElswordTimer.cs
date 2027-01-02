@@ -31,6 +31,18 @@ class Shot
         Marshal.Copy(bd.Scan0, D, 0, D.Length);
         b.UnlockBits(bd);
     }
+    // 切出一塊並在四周補黑邊；超出畫面的部分也是黑色
+    public Shot Cut(Rectangle r, int margin)
+    {
+        var part = new Shot(r.Width + margin * 2, r.Height + margin * 2);
+        for (int y = Math.Max(0, r.Y); y < Math.Min(H, r.Bottom); y++)
+        {
+            int from = Math.Max(0, r.X), to = Math.Min(W, r.Right);
+            if (to > from) Buffer.BlockCopy(D, y * Stride + from * 4, part.D, (y - r.Y + margin) * part.Stride + (from - r.X + margin) * 4, (to - from) * 4);
+        }
+        return part;
+    }
+    Shot(int w, int h) { W = w; H = h; Stride = w * 4; D = new byte[Stride * h]; }
     public int White(int x, int y) { int p = y * Stride + x * 4; return Math.Min(D[p], Math.Min(D[p + 1], D[p + 2])); }
     public double Brightness()
     {
@@ -192,51 +204,23 @@ class IconFinder
         return found;
     }
 
-    // 圖示上的數字是否為「11」。只看字高中段：剛好兩根直筆、沒有其他筆畫，粗體或有底線的字型也適用
-    public bool IsEleven(Shot s, Rectangle icon)
+    // 每個圖示各回傳一個最吻合的位置
+    public List<Rectangle> FindEach(Shot s, double enough)
     {
-        int top = icon.Y + (int)(23 * scale), bottom = Math.Min(s.H, icon.Y + (int)Math.Ceiling(41 * scale));
-        int left = icon.X + (int)(20 * scale), right = Math.Min(s.W, icon.X + (int)(42.5 * scale));
-        int peak = 0;
-        for (int y = top; y < bottom; y++) for (int x = left; x < right; x++) peak = Math.Max(peak, s.White(x, y));
-        if (peak < 170) return false;
-        int ink = peak * 55 / 100;
-        int first = -1, last = -1;
-        for (int y = top; y < bottom; y++)
-            for (int x = left; x < right; x++)
-                if (s.White(x, y) >= ink) { if (first < 0) first = y; last = y; break; }
-        int height = last - first + 1;
-        if (first < 0 || height < 9 * scale) return false;
-        int from = first + height * 45 / 100, to = first + height * 75 / 100; // 避開頂端的勾和底線
-        var stems = new List<int>(); // 每根直筆的左右緣
-        bool inside = false;
-        for (int x = left; x < right; x++)
+        var best = new List<KeyValuePair<Rectangle, double>>();
+        foreach (Rectangle r in FindAll(s, enough))
         {
-            int filled = 0;
-            for (int y = from; y < to; y++) if (s.White(x, y) >= ink) filled++;
-            bool full = filled >= (to - from) * 0.8;
-            if (filled > 0 && !full) return false; // 斜線或彎曲的筆畫：不是 1
-            if (full && !inside) { stems.Add(x); stems.Add(x); }
-            if (full) stems[stems.Count - 1] = x;
-            inside = full;
+            double v = Icon(s, r.X, r.Y);
+            int i = best.FindIndex(k => Math.Abs(k.Key.X - r.X) < size / 2 && Math.Abs(k.Key.Y - r.Y) < size / 2);
+            if (i < 0) best.Add(new KeyValuePair<Rectangle, double>(r, v));
+            else if (v > best[i].Value) best[i] = new KeyValuePair<Rectangle, double>(r, v);
         }
-        if (stems.Count != 4) return false;
-        // 直筆要幾乎貫穿整個字高，排除 6、8、9 的半邊
-        int up = first + height / 5, down = last + 1 - height / 20;
-        Func<int, int, bool> tall = (a, b) => Enumerable.Range(a, b - a + 1).Any(x => Enumerable.Range(up, down - up).Count(y => s.White(x, y) >= ink) >= (down - up) * 0.85);
-        if (!tall(stems[0], stems[1]) || !tall(stems[2], stems[3])) return false;
-        // 「0」中段也是兩根直筆，但頂端相連
-        for (int x = stems[1] + 1; x < stems[2]; x++)
-        {
-            bool clear = true;
-            for (int y = first; y < first + Math.Max(1, height / 5); y++) if (s.White(x, y) >= ink) clear = false;
-            if (clear) return true;
-        }
-        return false;
+        return best.Select(k => k.Key).ToList();
     }
 
     // 左上角是否有黃色的「x2」字樣
-    public bool HasStackMark(Shot s)
+    public bool HasStackMark(Shot s) { return HasStackMark(s, last); }
+    public bool HasStackMark(Shot s, Point last)
     {
         int marked = 0, total = 0;
         for (int y = last.Y; y < last.Y + (int)(18 * scale) && y < s.H; y++)
@@ -256,8 +240,24 @@ class IconFinder
         return sum / 10;
     }
 
+    // 十位數的位置是否也有白色筆畫（剩餘時間 10 秒以上）
+    public bool HasTens(Shot s, Point last)
+    {
+        int white = 0, total = 0;
+        for (double oy = 25; oy < 38; oy += 1 / scale)
+            for (double ox = 22; ox < 30; ox += 1 / scale)
+            {
+                int x = last.X + (int)(ox * scale), y = last.Y + (int)(oy * scale);
+                if (x >= s.W || y >= s.H) continue;
+                total++;
+                if (s.White(x, y) > 130) white++;
+            }
+        return white * 8 > total;
+    }
+
     // 是否顯示著剩餘時間數字。任何數字的末位都會以白色出現在同一位置
-    public bool HasNumber(Shot s)
+    public bool HasNumber(Shot s) { return HasNumber(s, last); }
+    public bool HasNumber(Shot s, Point last)
     {
         int white = 0, total = 0;
         for (double oy = 24; oy < 37; oy += 1 / scale)
@@ -951,6 +951,15 @@ class TimerWindow : Form
     }
     protected override bool ShowWithoutActivation { get { return true; } }
 
+    // 讓懸浮圖示不出現在擷取畫面中，畫面辨識直接看到下方的遊戲。無法使用時 Unseen 為 false，改用塗黑
+    public static bool SeeThrough = true;
+    public volatile bool Unseen;
+    protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); ApplyUnseen(); }
+    public void ApplyUnseen()
+    {
+        if (IsHandleCreated) Unseen = CaptureGuard.Apply(Handle, SeeThrough) && SeeThrough;
+    }
+
     public virtual void KeyPressed(int key)
     {
         if (Clock.Running || (Direction != null && !Equipped)) return;
@@ -1236,7 +1245,10 @@ class TimerWindow : Form
 // 超越欄：開始倒數後（畫面辨識；ADD 模式由覺醒鍵控制）持續自動重複，直到連按兩下重設鍵、全域重設或停用
 class RepeatWindow : TimerWindow
 {
-    public RepeatWindow(Ini cfg, string id, string title, double seconds, int order, string[] labels) : base(cfg, id, title, seconds, order, labels) { }
+    public RepeatWindow(Ini cfg, string id, string title, double seconds, int order, string[] labels) : base(cfg, id, title, seconds, order, labels)
+    {
+        Clock.Duration = seconds; // 遊戲固定的冷卻，不讀設定檔
+    }
 
     // 畫面上出現新圖示：重新倒數
     public void ScreenTrigger() { paused = false; Clock.Start(); }
@@ -1696,7 +1708,8 @@ class BossWindow : TimerWindow
     }
 
     protected override bool Showing { get { return false; } }
-    bool CounterOn { get { return Sound.On(Id + ".counter"); } } // 反擊魔法石的開關同時控制提示音和圖片
+    // 反擊魔法石的總開關；提示音另有自己的開關
+    public bool CounterOn { get { return cfg.Num(Id + ".counter.on", 0) != 0; } set { cfg.Set(Id + ".counter.on", value ? 1 : 0); cfg.Save(); } }
     public override Image Art { get { return CounterOn && State.Low ? counter : State.Vent ? vent : strong; } }
     protected override void BeforeDraw() { face = Art; }
     // 下方顯示即時血量，長條是剩餘比例；還沒讀到時只有空的長條
@@ -1712,7 +1725,7 @@ class BossWindow : TimerWindow
         bool vented = State.Feed(value);
         if (State.TakeCounter())
         {
-            Sound.Play(Id + ".counter");
+            if (CounterOn) Sound.Play(Id + ".counter");
             Log.Write("boss_counter", "value=" + State.Value + " max=" + State.Max);
         }
         if (!vented) return;
@@ -1749,10 +1762,11 @@ class FlowWindow : TimerWindow
     // 只處理 15 秒冷卻；60 秒不靠按鍵或寵物啟動
     public void Use(string source)
     {
+        if (Clock.Running) return; // 冷卻還沒結束，這次喝水不會觸發水套；也不能擋住冷卻結束後的下一次
         if (age - lastUse < 2) return;
         lastUse = age;
-        Log.Write("flow_use", "source=" + source + " started=" + (Clock.Remaining < 1));
-        Consume();
+        Log.Write("flow_use", "source=" + source);
+        Clock.Start();
     }
 
     // 圓點只同步畫面層數，不啟動 60 秒
@@ -1771,8 +1785,8 @@ class FlowWindow : TimerWindow
 
     void StartBuff() { buff.Start(); Count = 0; }
 
-    // 15 秒倒數期間不重新開始
-    public void Consume() { if (Clock.Remaining < 1) Clock.Start(); }
+    // 畫面層數增加代表水套真的觸發了；辨識會慢一點，所以保留 1 秒誤差
+    void Consume() { if (Clock.Remaining < 1) Clock.Start(); }
 
     // 純畫面辨識：只重設 60 秒倒數，不碰 Count 以外的狀態
     public void BuffSeen()
@@ -1835,17 +1849,20 @@ class FlowWindow : TimerWindow
 class WindWindow : TimerWindow
 {
     readonly Countdown seen;
-    public WindWindow(Ini cfg, string id, string title, int order)
-        : base(cfg, id, title, 15, order, new[] { "快捷鍵 1", "快捷鍵 2" })
+    public readonly double Standard; // 預設秒數
+    public WindWindow(Ini cfg, string id, string title, double seconds, int order)
+        : base(cfg, id, title, seconds, order, new[] { "快捷鍵 1", "快捷鍵 2" })
     {
-        seen = new Countdown(Math.Max(1, cfg.Num(id + ".scanseconds", 15)));
+        Standard = seconds;
+        seen = new Countdown(Math.Max(1, cfg.Num(id + ".scanseconds", seconds)));
     }
 
     public bool Scan { get { return cfg.Num(Id + ".scan", 1) != 0; } set { cfg.Set(Id + ".scan", value ? 1 : 0); cfg.Save(); seen.Stop(); Invalidate(); } }
     public double ScanSeconds { get { return seen.Duration; } }
     public void SetScanSeconds(double seconds) { seen.Duration = seconds; cfg.Set(Id + ".scanseconds", seconds); cfg.Save(); }
     public override void KeyPressed(int key) { if (HasKey(key)) Clock.Start(); } // 倒數中再按就重新開始
-    public void ScreenSeen() { if (Scan && !seen.Running) seen.Start(); } // 倒數中不重新開始
+    // 倒數中只有看到起始數字才重新開始；圖示被特效遮住一下再出現不算
+    public void ScreenSeen(bool atStart) { if (Scan && (atStart || !seen.Running)) seen.Start(); }
 
     protected override bool Showing { get { return Scan ? seen.Running : Clock.Running; } }
     protected override double ShownRemaining { get { return Scan ? seen.Remaining : Clock.Remaining; } }
@@ -1931,6 +1948,9 @@ class ScreenTarget
     public static double Level(string id, string kind, int def) { return Math.Max(50, Math.Min(99, Cfg.Num(id + "." + kind, def))) / 100; }
     public double IconLevel, NumberLevel;   // 辨識率：圖示、起始數字達到多少才算相符
     public double IconScore, NumberScore;   // 最近一次的吻合率（設定畫面顯示用）
+    public volatile int Reading = -1;       // 圖示上讀到的秒數（設定畫面顯示用），-1 表示沒有數字或讀不出來
+    public volatile bool Watched;           // 設定畫面正在看這個項目時才讀數字
+    public void ReadNumber(Shot s, Rectangle icon) { if (Watched) Reading = BuffNumber.Read(s, icon); }
     public Action OnWeak;                   // 只看出「出現了數字」、沒有確認是起始數字時的動作
     public volatile bool Weak;
     StartNumber start;
@@ -1959,19 +1979,137 @@ class ScreenTarget
     double freshTime = -100;
 
     public double ReadStart(Shot s) { return NumberScore = start.Score(s, Finder.Found); }
+    StartNumber sized;
 
-    // 超越欄的一個圖示。From11：現在的 10 是從 11 倒數下來的，不算觸發
-    class Seen10 { public Rectangle At; public double Time, ElevenFrom = -100, Eleven = -100, Ten = -100; public bool From11, Taken; }
+    // Boss血條區域的 Debuff（風之水晶球、命運的預言書）。圖示可能一直被補上而從不消失，所以除了「消失後再出現」，
+    // 看到起始數字也算觸發。AtStart：這次是看到起始數字，倒數中也要重新開始
+    const double DebuffNumber = 0.85, StartShown = 1.3; // 起始數字會停留約 1 秒，期間不重複觸發
+    public volatile bool AtStart;
+    public void SeeDebuff(double now, Shot s, bool found)
+    {
+        bool first = false;
+        NumberScore = 0;
+        if (found)
+        {
+            if (sized == null || sizedSide != Debuff.Found.Width) { sizedSide = Debuff.Found.Width; sized = new StartNumber(icon, sizedSide / 44.0); }
+            // 圖示常貼著框選範圍的邊緣，四周補黑邊才能微調對齊
+            const int Margin = 6;
+            NumberScore = sized.Score(s.Cut(Debuff.Found, Margin), new Rectangle(Margin, Margin, Debuff.Found.Width, Debuff.Found.Height));
+            first = NumberScore >= DebuffNumber;
+        }
+        double before = triggerTime;
+        UpdateNumber(now, found);
+        bool fresh = triggerTime != before;
+        if (!fresh && first && now - triggerTime >= StartShown)
+        {
+            triggerTime = now; armed = false;
+            Seen = true;
+            fresh = true;
+            Log.Write("trigger", "id=" + Id + " start=" + (int)Math.Round(NumberScore * 100));
+        }
+        if (fresh) AtStart = first;
+    }
+    int sizedSide;
+
+    // 流水：層數（沒有數字的圖示）和 60 秒倒數（有數字的圖示）可能同時存在，逐一判斷、互不影響
+    const int NumberConfirm = 3;       // 連續讀到幾次才算，避免背景亮光造成的瞬間誤認
+    const int FreshLeast = 55;         // 流水從 60 秒開始，讀到的秒數低於這個就不是剛出現
+    const double NumberGone = 0.6;     // 倒數圖示消失多久後再出現才算新的；層數圖示還看得到時用這個
+    const double AllGone = 2;          // 所有流水圖示都看不到時要更久，避免只是被遮住
+    bool numbered = true;              // 目前的倒數已處理過；開程式時正在倒數的不算新的
+    double numberGoneFrom = -1;
+    int steady;
+    string flowLog = "";
+    // 所有流水圖示都看不到
+    public void FlowGone(double now)
+    {
+        ForgetStack();
+        NoNumber(now, AllGone);
+        LogFlow("none");
+    }
+    void NoNumber(double now, double least)
+    {
+        steady = 0;
+        if (numberGoneFrom < 0) numberGoneFrom = now;
+        if (now - numberGoneFrom >= least) numbered = false;
+    }
+    void LogFlow(string seen)
+    {
+        if (seen == flowLog) return;
+        flowLog = seen;
+        Log.Write("flow_icons", "seen=" + seen);
+    }
+    public void SeeFlow(double now, Shot s)
+    {
+        if (now - StackTime > 2) Stack = 0;
+        if (sized == null) sized = new StartNumber(icon, Finder.Scale); // 內建圖和畫面大小不同，用相同大小再比一次
+        int stack = 0;
+        bool counting = false;
+        double best = 0;
+        Rectangle number = Rectangle.Empty;
+        var seen = new List<string>();
+        foreach (Rectangle r in Finder.FindEach(s, IconLevel))
+        {
+            bool mark = Finder.HasStackMark(s, r.Location);
+            if (!mark && Finder.HasNumber(s, r.Location))
+            {
+                best = Math.Max(best, Math.Max(start.Score(s, r), sized.Score(s, r)));
+                number = r;
+                counting |= Finder.HasTens(s, r.Location);
+                seen.Add("number");
+                continue;
+            }
+            stack = Math.Max(stack, mark ? 2 : 1);
+            seen.Add(mark ? "x2" : "x1");
+        }
+        seen.Sort(StringComparer.Ordinal);
+        LogFlow(string.Join("+", seen.ToArray()));
+
+        // 指示球
+        if (stack > 0) SeeStack(stack, now);
+        else { ForgetStack(); Stack = 0; }
+
+        // 60 秒倒數
+        NumberScore = best;
+        if (!number.IsEmpty) ReadNumber(s, number);
+        if (best >= NumberLevel)
+        {
+            numbered = true; steady = 0; numberGoneFrom = -1;
+            if (now - LastBuffSeen >= 1.5)
+            {
+                Seen = true;
+                Log.Write("trigger", string.Format(CultureInfo.InvariantCulture, "id={0} number={1:0.00} read={2}", Id, best, BuffNumber.Read(s, number)));
+            }
+            LastBuffSeen = now;
+            return;
+        }
+        if (!counting) { NoNumber(now, stack > 0 ? NumberGone : AllGone); return; }
+        numberGoneFrom = -1;
+        if (numbered || ++steady < NumberConfirm) return;
+        numbered = true; steady = 0;
+        double sure;
+        int left = BuffNumber.Read(s, number, out sure);
+        // 已經倒數一陣子才看到，不是剛觸發。要確實讀到兩位數才擋，讀錯不能害真正的 60 漏掉
+        bool late = left >= 10 && left < FreshLeast && sure >= 0.85;
+        Log.Write("flow_number", "id=" + Id + " start=" + (int)Math.Round(best * 100) + " read=" + left + " ignored=" + late + " sure=" + (int)Math.Round(sure * 100));
+        if (!late) Weak = true;
+    }
+
+    // 超越欄的一個圖示。超越只會從 10 秒開始；其他職業有圖示相同但超過 10 秒的增益，倒數經過 10 時不算。
+    // Counted：現在的 10 是從更大的數字倒數下來的
+    class Seen10 { public Rectangle At; public double Time, AboveFrom = -100, Above = -100, TenFrom = -100, Ten = -100; public bool Counted, Taken; }
     readonly List<Seen10> tracks = new List<Seen10>();
-    const double ElevenGap = 1.5, ElevenLeast = 0.25, TenGone = 0.3;
+    const double AboveGap = 1.5, AboveLeast = 0.5, TenGone = 0.3;
+    const double TenShown = 1; // 10 只會顯示約 1 秒：過了 1 秒又重新出現才是下一次
     public static bool SkipEleven { get { return Cfg.Num("chowall.skip11", 1) != 0; } }
 
-    // 任一個圖示顯示起始數字就回傳 true；同一個圖示前一秒是 11 的不算
-    public bool ReadStartAny(Shot s, double now)
+    // 任一個圖示新出現起始數字就回傳 true。每個圖示各自判斷；從 11 以上倒數到 10 的不算
+    // origin：擷取範圍在螢幕上的位置。範圍會移動，圖示要用螢幕座標才分得清是哪一個
+    public bool ReadStartAny(Shot s, double now, Point origin)
     {
         double best = 0;
         bool found = false;
-        tracks.RemoveAll(t => now - t.Time > ElevenGap);
+        tracks.RemoveAll(t => now - t.Time > AboveGap);
         foreach (Seen10 t in tracks) t.Taken = false;
         // 同一個圖示相鄰幾個像素都會吻合，合併成一組
         var icons = new List<List<Rectangle>>();
@@ -1980,50 +2118,74 @@ class ScreenTarget
             List<Rectangle> near = icons.Find(g => Near(g[0], r));
             if (near == null) icons.Add(new List<Rectangle> { r }); else near.Add(r);
         }
-        // 先配對位置相同的，剩下的才是增益欄重新排列後移動的圖示
-        var pairs = icons.Select(g => { Seen10 t = tracks.Find(x => !x.Taken && Near(x.At, g[0])); if (t != null) t.Taken = true; return t; }).ToList();
+        var scores = icons.Select(g => g.Max(r => start.Score(s, r))).ToArray();
+        var tens = scores.Select(v => v >= NumberLevel).ToArray();
+        var aboves = icons.Select((g, n) => !tens[n] && Finder.HasTens(s, g[g.Count / 2].Location)).ToArray();
+        Seen10[] pairs = Pair(icons.Select(g => OnScreen(g[0], origin)).ToArray(), tens, aboves, now);
         for (int i = 0; i < icons.Count; i++)
         {
             List<Rectangle> icon = icons[i];
-            double score = icon.Max(r => start.Score(s, r));
-            best = Math.Max(best, score);
-            bool ten = score >= NumberLevel, eleven = !ten && Finder.IsEleven(s, icon[icon.Count / 2]);
-            Seen10 t = pairs[i] ?? tracks.Find(x => !x.Taken && now - x.Eleven <= ElevenGap);
+            bool ten = tens[i], above = aboves[i];
+            best = Math.Max(best, scores[i]);
+            Seen10 t = pairs[i];
             if (t == null) tracks.Add(t = new Seen10());
-            t.Taken = true; t.At = icon[0]; t.Time = now;
-            if (t.From11 && now - t.Ten > AbsentSeconds) { t.From11 = false; t.Eleven = -100; } // 消失過再出現的是新的增益
-            if (eleven)
+            t.At = OnScreen(icon[0], origin); t.Time = now;
+            if (t.Counted && now - t.Ten > AbsentSeconds) { t.Counted = false; t.Above = -100; } // 消失過再出現的是新的增益
+            if (above)
             {
-                if (now - t.Eleven > ElevenGap) t.ElevenFrom = now;
-                t.Eleven = now; t.From11 = false;
+                if (now - t.Above > AboveGap) t.AboveFrom = now;
+                t.Above = now; t.Counted = false;
             }
             else if (ten)
             {
-                // 11 要持續看到一小段時間才算，避免剛出現時的單次誤認擋掉真正的觸發
-                if (!t.From11 && now - t.Ten > TenGone && now - t.Eleven <= ElevenGap && t.Eleven - t.ElevenFrom >= ElevenLeast)
+                // 兩位數要持續看到一段時間才算，避免圖示淡入時把 10 誤認成別的數字
+                if (!t.Counted && now - t.Ten > TenGone && now - t.Above <= AboveGap && t.Above - t.AboveFrom >= AboveLeast)
                 {
-                    t.From11 = true;
-                    if (SkipEleven) Log.Write("eleven_skip", "id=" + Id);
+                    t.Counted = true; t.TenFrom = now;
+                    if (SkipEleven) Log.Write("above10_skip", "id=" + Id);
+                    else found = true;
+                }
+                if (now - t.Ten > TenGone && now - t.TenFrom >= TenShown)
+                {
+                    t.TenFrom = now;
+                    if (t.Counted) { t.Counted = false; t.Above = -100; }
+                    found = true;
                 }
                 t.Ten = now;
             }
-            else if (now - t.Ten > TenGone && t.From11) { t.From11 = false; t.Eleven = -100; } // 已經低於 10，之後再出現 10 就是刷新
-            if (ten && !(t.From11 && SkipEleven)) found = true;
+            else if (now - t.Ten > TenGone && t.Counted) { t.Counted = false; t.Above = -100; } // 已經低於 10，之後再出現 10 就是刷新
         }
         NumberScore = best;
         return found;
     }
+    // 每個圖示對應到上一次的哪一個。增益出現或消失時其他圖示會移位，所以先看數字能不能接續，再看位置
+    Seen10[] Pair(Rectangle[] at, bool[] tens, bool[] aboves, double now)
+    {
+        var pairs = new Seen10[at.Length];
+        Func<Seen10, bool> wasAbove = x => x.Above > x.Ten && now - x.Above <= AboveGap, wasTen = x => x.Ten >= x.Above && now - x.Ten <= TenGone;
+        Action<bool[], Func<Seen10, bool>, bool> match = (which, fits, moved) =>
+        {
+            for (int i = 0; i < at.Length; i++)
+            {
+                if (pairs[i] != null || (which != null && !which[i])) continue;
+                Seen10 t = tracks.Find(x => !x.Taken && fits(x) && (moved ? now - x.Time <= AbsentSeconds : Near(x.At, at[i])));
+                if (t == null) continue;
+                t.Taken = true; pairs[i] = t;
+            }
+        };
+        match(aboves, wasAbove, false); match(aboves, wasAbove, true); // 還在兩位數
+        match(tens, wasTen, false); match(tens, wasAbove, false); match(tens, wasAbove, true); match(tens, wasTen, true); // 停在 10，或剛從 11 降到 10
+        match(null, x => !wasAbove(x), false);
+        return pairs;
+    }
+    static Rectangle OnScreen(Rectangle r, Point origin) { r.Offset(origin); return r; }
     static bool Near(Rectangle a, Rectangle b) { return Math.Abs(a.X - b.X) < a.Width / 2 && Math.Abs(a.Y - b.Y) < a.Height / 2; }
 
-    // 只認起始數字：消失一段時間後重新出現才算一次觸發，其他倒數數字一律不算
-    public void UpdateStart(double now, bool present, bool skip)
+    // 超越欄：有圖示新出現起始數字就觸發
+    public void UpdateStart(bool present, bool skip)
     {
         if (!present) return;
-        bool fresh = now - startTime >= AbsentSeconds;
-        startTime = now;
-        if (!fresh || now - triggerTime < RefreshSeconds) return;
         if (skip) { Log.Write("except_skip", "id=" + Id); return; } // 排除鍵剛按下：這次出現不算觸發
-        triggerTime = now;
         Seen = true;
         Log.Write("trigger", "id=" + Id + " start=" + (int)Math.Round(NumberScore * 100));
     }
@@ -2092,6 +2254,10 @@ class ScreenTarget
             int learned = AreaId == ScreenWatcher.EffectAreaId ? (int)Cfg.Num(AreaId + ".side", 0) : 0;
             Debuff = new DebuffFinder(icon, learned > 0 ? learned : (int)Math.Round(44 * (custom ? Cfg.Num(Id + ".refscale", 1) : 1)), learned > 0 || (custom && Cfg.Num(Id + ".refscale", 0) > 0));
         }
+        OwnScale = custom && ValidScale(refscale) ? refscale : 0; // 自行擷取時已知道大小
+        probes.Clear();
+        if (Finder != null) Finder = NewFinder(Finder.Scale); // 辨識圖可能換了，大小相同也要重做
+        sized = null;
         Log.Write("image", "id=" + Id + " custom=" + custom);
     }
     static bool MostlyYellow(Bitmap b)
@@ -2110,9 +2276,134 @@ class ScreenTarget
             double own = Cfg.Num(Id + ".refscale", StartNumber.NativeScale);
             if (ValidScale(own)) scale = own;
         }
+        if (Finder != null && Finder.Scale == scale) return;
         Finder = NewFinder(scale);
+        sized = null;
+    }
+
+    // 每張辨識圖裁切的鬆緊不同，在同一個畫面上最吻合的大小也不同，所以各自記住；0 表示還不知道，先用共用的大小
+    public double OwnScale;
+    public double LastFound = -100;
+    public const double SureMatch = 0.85; // 分數達此值才記住大小
+    const int ProbeRange = 8;
+    int probe;
+    readonly Dictionary<int, IconFinder> probes = new Dictionary<int, IconFinder>();
+    // 用目前的大小找不到時，每次在附近多試一種大小；回傳找到的大小，沒有則為 0
+    public double Probe(Shot s, double around, double enough)
+    {
+        int side = (int)Math.Round(44 * around) + probe - ProbeRange;
+        probe = (probe + 1) % (ProbeRange * 2 + 1);
+        if (!ValidScale(side / 44.0)) return 0;
+        IconFinder f;
+        if (!probes.TryGetValue(side, out f)) probes[side] = f = NewFinder(side / 44.0);
+        return f.Find(s, enough) >= Math.Max(SureMatch, IconLevel) ? side / 44.0 : 0;
     }
     public IconFinder NewFinder(double scale) { return new IconFinder(icon, scale, yellow, Stacks) { CheckOne = !custom && !AnyNumber }; }
+}
+
+// 讀出增益圖示右下角的剩餘秒數，只供設定頁顯示，不影響觸發
+static class BuffNumber
+{
+    const int W = 7, H = 13, Gap = 7;      // 字樣大小（含上下與右側各 1 像素黑邊）；個位與十位的距離
+    const double Side = 32;                // 字樣取自 32 像素的圖示
+    const double OnesLevel = 0.8, TensLevel = 0.75;
+    const int TensColumns = 5;             // 十位數的右緣會被個位數的黑邊蓋住，只比對左邊幾欄
+    // 遊戲增益圖示的數字 0–9，每格是亮度（a–q）
+    static readonly double[][] Font = new[] {
+        "aaaaaaaanqpgaaqqqqqeaqkajqnaqaaaqqaqaaapqanaaanqapaaapqaqaaaqqaqjajqnaqqqqqeaanqpeaaaaaaaaa",
+        "aaaaaaaaaaaaaaakqqaaaaqqqaaaaaqqaaaaaqqaaaaaqqaaaaaqqaaaaaqqaaaaaqqaaaqqqqqqaqqqqqqaaaaaaaa",
+        "aaaaaaaakqqkaapqqqqkalhaeqpaaaaapqaaaaapnaaaaeqgaaaaqnaaaapqaaaanqeaaapqqqqqeqqqqqqeaaaaaaa",
+        "aaaaaaakqqkaaaqqqqkaahaaqqaaaaapqaaaahqnaaeqqqgaaaaakqkaaaaapqanaaeqqaqqqqqnagpqpkaaaaaaaaa",
+        "aaaaaaaaaaaaaaaapqqaaahqqqaaaqnqqaakqaqqaaqkaqqaapaaqqaaqqqqqqaqqqqqqaaaaqqaaaaaqqaaaaaaaaa",
+        "aaaaaaalqqqqkanqqqqkapqaaaaapqaaaaapqaaaaaqqqqlaaaeaeqlaaaaanqalaaeqqaqqqqqkalnqpjaaaaaaaaa",
+        "aaaaaaaakqpjaapqqqqhaqnaahaaqaaaaaapaaaaaaplqqnaaqhaaqpaqaaanqaqkaaqqapqqqqnaalqqkaaaaaaaaa",
+        "aaaaaaaqqqqqqaqqqqqnaaaakqaaaaaqjahaalqaaeaaqlaaeagqgaaaakqeaaaanqaaaaapqaaaaaqqaaaaaaaaaaa",
+        "aaaaaaaaaaaaaaakqqlaanqeaqnaqqaanqanqkaqnaanqqpaaapnqqhanqaaqqaqnaanqalqaaqpaakpqlaaaaaaaaa",
+        "aaaaaaaepqneaaqqqqqaaqeanqlapaaeqqanaaaqqaqeakqqakpqkpqaaaaaqqahaakqkaqqqqpaajpqlaaaaaaaaaa"
+    }.Select(f => f.Select(c => (double)(c - 'a')).ToArray()).ToArray();
+
+    struct Hit { public int Digit; public double Score, X, Y; }
+
+    // 讀不出來回傳 -1
+    public static int Read(Shot s, Rectangle icon) { double sure; return Read(s, icon, out sure); }
+
+    // sure：兩個數字中較低的吻合率
+    public static int Read(Shot s, Rectangle icon, out double sure)
+    {
+        int value = -1;
+        sure = 0;
+        double top = 0;
+        foreach (double fit in new[] { 0.92, 1, 1.08, 1.16, 1.24 }) // 辨識圖裁切的鬆緊不同，實際字級可能比圖示大一些
+        {
+            double k = icon.Width / Side * fit;
+            var ones = new Hit();
+            for (int gx = -2; gx <= 7; gx++)
+                for (int gy = -2; gy <= 7; gy++)
+                {
+                    Hit h = Best(s, icon.Right - (gx + W - 1) * k, icon.Bottom - (gy + H - 1) * k, k, W);
+                    if (h.Score > ones.Score) ones = h;
+                }
+            if (ones.Score < OnesLevel || ones.Score <= top) continue;
+            Hit right = Beside(s, ones, k, 1, W);
+            if (right.Score >= OnesLevel) ones = right; // 剛才認到的是十位數
+            Hit tens = Beside(s, ones, k, -1, TensColumns);
+            top = ones.Score;
+            value = ones.Digit + (tens.Score >= TensLevel ? tens.Digit * 10 : 0);
+            sure = tens.Score >= TensLevel ? Math.Min(ones.Score, tens.Score) : ones.Score;
+        }
+        return value;
+    }
+
+    static Hit Beside(Shot s, Hit from, double k, int way, int columns)
+    {
+        var best = new Hit();
+        for (double gap = Gap - 1; gap <= Gap + 1; gap += 0.5)
+        {
+            Hit h = Best(s, from.X + way * gap * k, from.Y, k, columns);
+            if (h.Score > best.Score) best = h;
+        }
+        return best;
+    }
+
+    // 左上角在 (x, y) 時最像哪個數字
+    static Hit Best(Shot s, double x, double y, double k, int columns)
+    {
+        var seen = new double[W * H];
+        double mean = 0, peak = 0;
+        for (int j = 0; j < H; j++)
+            for (int i = 0; i < columns; i++)
+            {
+                double v = Sample(s, x + i * k, y + j * k);
+                seen[j * W + i] = v; mean += v; peak = Math.Max(peak, v);
+            }
+        var best = new Hit { X = x, Y = y };
+        if (peak < 170) return best; // 沒有白字
+        mean /= columns * H;
+        for (int d = 0; d < Font.Length; d++)
+        {
+            double[] f = Font[d];
+            double fm = 0, a = 0, b = 0, c = 0;
+            for (int j = 0; j < H; j++) for (int i = 0; i < columns; i++) fm += f[j * W + i];
+            fm /= columns * H;
+            for (int j = 0; j < H; j++)
+                for (int i = 0; i < columns; i++)
+                {
+                    double u = seen[j * W + i] - mean, v = f[j * W + i] - fm;
+                    a += u * v; b += u * u; c += v * v;
+                }
+            double score = b > 0 ? a / Math.Sqrt(b * c) : 0;
+            if (score > best.Score) { best.Score = score; best.Digit = d; }
+        }
+        return best;
+    }
+
+    static double Sample(Shot s, double x, double y)
+    {
+        int ix = (int)Math.Floor(x), iy = (int)Math.Floor(y);
+        if (ix < 0 || iy < 0 || ix + 1 >= s.W || iy + 1 >= s.H) return 0;
+        double fx = x - ix, fy = y - iy;
+        return (s.White(ix, iy) * (1 - fx) + s.White(ix + 1, iy) * fx) * (1 - fy) + (s.White(ix, iy + 1) * (1 - fx) + s.White(ix + 1, iy + 1) * fx) * fy;
+    }
 }
 
 // 月像辨識：在月像區域內找出目前最像的一張月像圖。畫面上顯示著某個月像時，覺醒才開始計時
@@ -3415,6 +3706,30 @@ class MoonDetector
     };
 }
 
+// 把視窗從所有擷取畫面中排除。Windows 10 2004 以前沒有這個功能（只會變成黑框），維持原本的塗黑做法
+static class CaptureGuard
+{
+    const uint Normal = 0, Excluded = 0x11;
+    const int FirstBuild = 19041;
+    [DllImport("user32.dll", SetLastError = true)] static extern bool SetWindowDisplayAffinity(IntPtr window, uint affinity);
+    public static readonly bool Supported = Build() >= FirstBuild;
+
+    static int Build()
+    {
+        int build;
+        object value = Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber", "");
+        return int.TryParse(value as string, out build) ? build : 0;
+    }
+
+    public static bool Apply(IntPtr window, bool exclude)
+    {
+        if (!Supported) return false;
+        if (SetWindowDisplayAffinity(window, exclude ? Excluded : Normal)) return true;
+        Log.Write("capture_guard_failed", "error=" + Marshal.GetLastWin32Error());
+        return false;
+    }
+}
+
 class ScreenWatcher
 {
     const double IconMatch = 0.7;
@@ -3429,7 +3744,8 @@ class ScreenWatcher
     bool tracking, wide; // 上一次是否找到圖示；目前是否搜尋整個螢幕（而非框選範圍）
     Rectangle near;      // 最近 60 秒內找到圖示的位置附近
     const int WideEvery = 10, SweepEvery = 5, SweepPixels = 600000;
-    int idle;
+    const int LookEvery = 4;
+    int idle, looks;
     double reported, bestScore;
     static Rectangle WholeScreen { get { return SystemInformation.VirtualScreen; } }
     double petLevel;
@@ -3486,7 +3802,7 @@ class ScreenWatcher
         double saved = cfg.Num("chowall.scale", 0);
         locked = ScreenTarget.ValidScale(saved);
         knownScale = locked ? saved : 1;
-        UseScale(knownScale);
+        UseKnown();
         ApplyLevels();
         ApplyArea();
         ApplyPet();
@@ -3502,6 +3818,7 @@ class ScreenWatcher
     }
 
     void UseScale(double scale) { foreach (ScreenTarget t in targets) t.UseScale(scale); }
+    void UseKnown() { foreach (ScreenTarget t in targets) t.UseScale(t.OwnScale > 0 ? t.OwnScale : knownScale); }
 
     void ApplyArea()
     {
@@ -3561,7 +3878,7 @@ class ScreenWatcher
             lock (ownLock) foreach (ScreenTarget t in targets) t.Load();
             lock (petLock) { number = Program.LoadMatch("pet27"); numbers = null; }
             if (scale > 0) { knownScale = scale; locked = true; cfg.Set("chowall.scale", scale); cfg.Save(); }
-            UseScale(knownScale);
+            UseKnown();
             ApplyArea();
             lock (petLock) petScan = petArea;
         }
@@ -3572,7 +3889,7 @@ class ScreenWatcher
         lock (this)
         {
             targets.RemoveAll(t => t.Id == id);
-            if (made != null) { made.UseScale(knownScale); targets.Add(made); }
+            if (made != null) { made.UseScale(made.OwnScale > 0 ? made.OwnScale : knownScale); targets.Add(made); }
             RefreshOwn();
         }
     }
@@ -3671,7 +3988,8 @@ class ScreenWatcher
         bool found = score >= t.IconLevel;
         t.IconScore = score;
         t.LogVisible(found, score, new Point(origin.X + t.Debuff.Found.X, origin.Y + t.Debuff.Found.Y), t.Debuff.Scale);
-        t.UpdateNumber(now, found);
+        if (found) t.ReadNumber(s, t.Debuff.Found); else t.Reading = -1;
+        if (EffectIds.Contains(t.Id)) t.SeeDebuff(now, s, found); else t.UpdateNumber(now, found);
     }
 
     static Shot Capture(Rectangle r, IEnumerable<Form> own)
@@ -3687,7 +4005,11 @@ class ScreenWatcher
         {
             b = Grab(r);
             using (Graphics g = Graphics.FromImage(b))
-                foreach (Form w in own) if (w.Visible) Cover(g, w, r);
+                foreach (Form w in own)
+                {
+                    var overlay = w as TimerWindow;
+                    if (w.Visible && (overlay == null || !overlay.Unseen)) Cover(g, w, r); // 已排除的懸浮圖示不會出現在擷取畫面中
+                }
             return b;
         }
         catch (Win32Exception e)
@@ -3762,7 +4084,7 @@ class ScreenWatcher
         {
             tryKnown = !tryKnown;
             if (!tryKnown) cycle = (cycle + 1) % Scales.Length;
-            UseScale(tryKnown ? knownScale : Scales[cycle]);
+            if (tryKnown) UseKnown(); else UseScale(Scales[cycle]);
         }
         if (!tracking && !wide)
         {
@@ -3770,48 +4092,34 @@ class ScreenWatcher
             Report(now, s);
         }
         Rectangle found = Rectangle.Empty;
+        turn++;
         foreach (ScreenTarget t in targets)
         {
             if (t.AreaId != null) continue;
             if (!t.On) { t.Gone = true; t.Stack = 0; t.Disarm(); continue; }
             double score = t.Finder.Find(s, IconMatch);
+            if (score < t.IconLevel && locked && ProbeNow(t, s, now))
+            {
+                double own = t.Probe(s, knownScale, IconMatch);
+                if (own > 0) score = Refine(t, s, own);
+            }
+            if (score >= t.IconLevel) t.LastFound = now;
             t.IconScore = score; t.NumberScore = 0;
             t.LogVisible(score >= t.IconLevel, score, new Point(scan.X + t.Finder.Found.X, scan.Y + t.Finder.Found.Y), t.Finder.Scale);
             if (t.Stacks && now - t.StackTime > 2) t.Stack = 0;
-            if (score < t.IconLevel) { t.Gone = true; t.ForgetStack(); t.UpdateNumber(now, false); continue; }
+            if (score < t.IconLevel) { t.Gone = true; t.Reading = -1; if (t.Stacks && locked) t.FlowGone(now); else t.ForgetStack(); t.UpdateNumber(now, false); continue; }
             if (!locked) LockScale(t, s, score);
+            t.ReadNumber(s, t.Finder.Found);
 
             found = Around(found, t.Finder.Found);
 
-            if (t.Stacks)
-            {
-                if (t.Finder.HasStackMark(s)) { t.SeeStack(2, now); t.Gone = true; }
-                else if (!t.Finder.HasNumber(s)) t.SeeStack(1, now);
-                else if (t.Stack == 2 && ++t.NumberReads >= 2)
-                {
-                    t.ForgetStack();
-                    t.Weak = true;
-                    t.Stack = 0; t.NumberReads = 0;
-                }
-            }
-
-            if (t.Id == "chowall") { t.UpdateStart(now, t.ReadStartAny(s, now), Skipping(now)); continue; }
+            if (t.Stacks) { t.SeeFlow(now, s); continue; }
+            if (t.Id == "chowall") { t.UpdateStart(t.ReadStartAny(s, now, scan.Location), Skipping(now)); continue; }
             if (t.Id == "enc") { t.SeeRefreshable(now, s); continue; }
             if (t.AnyNumber) { t.UpdateNumber(now, t.IconOnly || t.Finder.HasNumber(s), t.IconOnly ? 0 : t.ReadStart(s)); continue; }
 
             if (t.ReadStart(s) < t.NumberLevel) { t.Gone = true; continue; }
-            if (t.Stacks)
-            {
-                if (now - t.LastBuffSeen >= 1.5)
-                {
-                    t.Seen = true; t.LastBuffSeen = now;
-                    Log.Write("trigger", string.Format(CultureInfo.InvariantCulture, "id={0} number={1:0.00}", t.Id, t.NumberScore));
-                }
-            }
-            else if (t.Gone && (t.LastDigits < 0 || now - t.LastDigits >= 0.4))
-            {
-                t.Seen = true;
-            }
+            if (t.Gone && (t.LastDigits < 0 || now - t.LastDigits >= 0.4)) t.Seen = true;
             t.Gone = false;
             t.LastDigits = now;
         }
@@ -3820,8 +4128,11 @@ class ScreenWatcher
             lastSeen = now;
             tracking = true;
             found.Offset(scan.Location);
-            near = Rectangle.Intersect(found, WholeScreen);
-            scan = near;
+            near = Rectangle.Intersect(found, AreaSet ? area : WholeScreen);
+            // 框選範圍一律一起看：離已找到的圖示太遠的新圖示才不會漏掉
+            // 範圍太大時每幾次看一次，避免占用太多效能
+            looks++;
+            scan = area.Width * area.Height <= SweepPixels || looks % LookEvery == 0 ? Rectangle.Union(near, area) : near;
             wide = false;
             return;
         }
@@ -3830,12 +4141,13 @@ class ScreenWatcher
         scan = NextScan();
     }
 
-    // 沒找到圖示時，輪流搜尋框選範圍、上次找到的位置與整個螢幕，框選位置不對或曾經認錯也不會卡住
+    // 沒找到圖示時，輪流搜尋框選範圍與上次找到的位置；沒有框選才搜尋整個螢幕。
+    // 有框選就不看範圍外：瀏覽器、聊天視窗裡的同款圖片會造成誤觸發
     Rectangle NextScan()
     {
         idle++;
         bool small = area.Width * area.Height <= SweepPixels;
-        wide = idle % WideEvery == 0 && (small || near.IsEmpty);
+        wide = !AreaSet && idle % WideEvery == 0 && (small || near.IsEmpty);
         if (wide) return WholeScreen;
         if (near.IsEmpty || (small && (idle % 2 == 0 || idle % SweepEvery == 0))) return area;
         return near;
@@ -3858,7 +4170,7 @@ class ScreenWatcher
         if (best > bestScore) { bestScore = best; s.Save(Program.PathOf("recognition_best.png")); }
         if (best < IconMatch) return;
         knownScale = scale; locked = true;
-        UseScale(scale);
+        UseKnown();
     }
 
     // 找不到圖示時，每 10 秒記錄一次目前看到的狀況
@@ -3875,6 +4187,34 @@ class ScreenWatcher
         return found.IsEmpty ? near : Rectangle.Union(found, near);
     }
 
+    // 範圍小時每個找不到的圖示都試；範圍大時輪流，避免占用太多效能
+    int turn;
+    bool ProbeNow(ScreenTarget t, Shot s, double now)
+    {
+        if (t.OwnScale > 0 && now - t.LastFound < 60) return false; // 太久沒看到就重新確認，遊戲介面大小可能改過
+        return s.W * s.H <= SweepPixels || targets[turn % targets.Count] == t;
+    }
+
+    // 以剛找到的大小為中心，逐一像素找出最吻合的大小並記住
+    double Refine(ScreenTarget t, Shot s, double from)
+    {
+        t.UseScale(from);
+        double best = t.Finder.Find(s, IconMatch), scale = from;
+        Rectangle near = t.Finder.Found;
+        near.Inflate(near.Width / 2, near.Height / 2);
+        int side = (int)Math.Round(44 * from);
+        for (int v = side - 4; v <= side + 4; v++)
+        {
+            if (v == side || !ScreenTarget.ValidScale(v / 44.0)) continue;
+            double m = t.NewFinder(v / 44.0).Find(s, IconMatch, near);
+            if (m > best) { best = m; scale = v / 44.0; }
+        }
+        t.OwnScale = scale;
+        t.UseScale(scale);
+        Log.Write("icon_size", string.Format(CultureInfo.InvariantCulture, "id={0} side={1} score={2:0.00}", t.Id, (int)Math.Round(44 * scale), best));
+        return t.Finder.Find(s, IconMatch, near);
+    }
+
     void LockScale(ScreenTarget t, Shot s, double score)
     {
         Rectangle near = t.Finder.Found;
@@ -3887,7 +4227,8 @@ class ScreenWatcher
         }
         locked = true;
         knownScale = best;
-        UseScale(best);
+        if (score >= ScreenTarget.SureMatch) t.OwnScale = best;
+        UseKnown();
         t.Finder.Find(s, IconMatch, near);
     }
 }
@@ -5520,10 +5861,8 @@ class SettingsWindow : Form, IMessageFilter
             input.Top = Ui.S(7);
             input.TextChanged += delegate { t.Content = input.Text; };
             Row("文字", framed);
-
         }
-        else 
-        Note("直接拖曳懸浮便條即可移動位置。");
+        else Note("直接拖曳懸浮便條即可移動位置。");
         Section("顯示");
         Row("大小 %", Number(Math.Round(t.Zoom * 100), 50, MemoWindow.MostZoom * 100, 0, v => { t.Zoom = (float)(v / 100); cfg.Set(t.Id + ".zoom", t.Zoom); cfg.Save(); t.ApplyZoom(); act.Resized(t); }), Hint("100 為一般圖示的高度", 260));
         Row("比例", Number(t.Ratio, MemoWindow.LeastRatio, MemoWindow.MostRatio, 2, v => { t.SetRatio(v); act.Resized(t); }), Hint("寬為高的幾倍", 120));
@@ -5681,7 +6020,7 @@ class SettingsWindow : Form, IMessageFilter
     // 一組音效設定：開關、檔案、音量，變更後立即儲存
     void SoundRows(string id, string label)
     {
-        if (label != null) Row(label, Switch(Sound.On(id), on => { cfg.Set(id + ".snd", on ? 1 : 0); cfg.Save(); }));
+        Row(label, Switch(Sound.On(id), on => { cfg.Set(id + ".snd", on ? 1 : 0); cfg.Save(); }));
         FlatButton file = null;
         file = Make(Path.GetFileName(Sound.FileOf(id)), 220, () => PickSound(id, file));
         Row("音效檔", file, Make("試聽", 70, () => TestSound(id)));
@@ -5713,8 +6052,8 @@ class SettingsWindow : Form, IMessageFilter
         if (t is BossWindow)
         {
             // 強者排熱關閉時不能勾選，但保留原本的選擇，重新開啟後恢復
-            string counter = t.Id + ".counter";
-            Toggle stone = Switch(t.On && Sound.On(counter), on => { cfg.Set(counter + ".snd", on ? 1 : 0); cfg.Save(); });
+            var owner = (BossWindow)t;
+            Toggle stone = Switch(t.On && owner.CounterOn, on => owner.CounterOn = on);
             stone.Enabled = t.On;
             Row("反擊魔法石", stone, Hint(t.On ? "血量 " + BossState.CounterPercent + "% 以下時提示並更換圖示" : "需先開啟「強者排熱」", 300));
         }
@@ -5730,8 +6069,8 @@ class SettingsWindow : Form, IMessageFilter
             BossPage(boss);
             Appearance(t, false);
             Section("反擊魔法石");
-            SoundRows(t.Id + ".counter", null);
-            Note("Boss 血量剩下最大值的 " + BossState.CounterPercent + "% 時播放一次音效，圖示換成反擊魔法石，直到回血超過或換下一隻 Boss。只想換圖片時，把音量調到 0。");
+            SoundRows(t.Id + ".counter", "提示音");
+            Note("Boss 血量剩下最大值的 " + BossState.CounterPercent + "% 時播放一次音效，圖示換成反擊魔法石，直到回血超過或換下一隻 Boss。只想換圖片時，關閉提示音即可。");
             return;
         }
         var flow = t as FlowWindow;
@@ -5760,6 +6099,7 @@ class SettingsWindow : Form, IMessageFilter
             Row("再覺醒補正(秒)", Number(cfg.Num("addps.offset", App.DefaultAddOffset), 0, 10, 1, v => { cfg.Set("addps.offset", v); cfg.Save(); }), Hint("第二次起超越欄延後開始", 220));
         }
         else if (t is WindWindow) WindRows((WindWindow)t);
+        else if (t is RepeatWindow) Note("冷卻固定 20 秒。");
         else if (flow == null) Row("秒數", Number(t.Clock.Duration, 1, 3600, 1, t.SetSeconds));
         else
         {
@@ -5819,8 +6159,8 @@ class SettingsWindow : Form, IMessageFilter
     void WindRows(WindWindow t)
     {
         Row("畫面辨識", Switch(t.Scan, on => { t.Scan = on; act.Toggle(t, t.On); Later(() => { }); }), Hint("開啟後兩段倒數：上方辨識、下方按鍵", 300));
-        Row("按鍵秒數", Number(t.Clock.Duration, 1, 3600, 1, t.SetSeconds), Hint("預設 15，倒數中再按會重新開始", 300));
-        if (t.Scan) Row("辨識秒數", Number(t.ScanSeconds, 1, 3600, 1, t.SetScanSeconds), Hint("預設 15"));
+        Row("按鍵秒數", Number(t.Clock.Duration, 1, 3600, 1, t.SetSeconds), Hint("預設 " + t.Standard + "，倒數中再按會重新開始", 300));
+        if (t.Scan) Row("辨識秒數", Number(t.ScanSeconds, 1, 3600, 1, t.SetScanSeconds), Hint("預設 " + t.Standard));
     }
 
     void AwakenRow(TimerWindow t) { Row("覺醒觸發", Switch(t.AwakenTrigger, on => t.AwakenTrigger = on), Hint("覺醒鍵、藥水鍵可啟動", 260)); }
@@ -5840,7 +6180,7 @@ class SettingsWindow : Form, IMessageFilter
         if (mine) items.Add(Make("還原預設", 100, () => { File.Delete(Program.UserMatch(id)); watcher.Reload(0); Later(() => { }); }));
         MatchImage(id, number ? "目前數字圖" : "目前辨識圖");
         Row(number ? "起始數字圖" : "辨識圖", items.ToArray());
-        if (id == "chowall") Note("只有圖示顯示起始數字「10」時才重置倒數；自行擷取時請在顯示 10 的瞬間框選。");
+        if (id == "chowall") Note("請在超越BUFF出現的瞬間截取圖片");
         bool start = id == "chowall" || id == "flow";
         Levels(id, !number, number || start, number ? 80 : ScreenTarget.NumberDefault(id));
     }
@@ -5882,7 +6222,7 @@ class SettingsWindow : Form, IMessageFilter
         Row("辨識圖", items.ToArray());
         if (!watcher.EffectAreaSet) Note("尚未框選 Boss血條，請到「辨識區域」框選。", true);
         if (Program.HasMatch(id)) Levels(id, true, false, 0);
-        Note("Debuff 圖示在 Boss血條區域內出現時自動開始倒數；倒數中不會重新開始。");
+        Note("Debuff 圖示在 Boss血條區域內出現時自動開始倒數；數字回到起始秒數時重新倒數。請在顯示起始秒數的瞬間擷取辨識圖。");
     }
 
     void BuiltInImages(string id)
@@ -5920,10 +6260,16 @@ class SettingsWindow : Form, IMessageFilter
         Label live = Hint("", 330);
         Row("目前吻合率", live);
         ScreenTarget target = watcher.Target(id);
+        if (target != null)
+        {
+            target.Watched = true;
+            live.Disposed += delegate { target.Watched = false; target.Reading = -1; };
+        }
         refresh = () =>
         {
             if (target == null || !target.On) { live.Text = "未啟用"; return; }
-            live.Text = "圖示 " + Percent(target.IconScore) + (number ? "　數字 " + Percent(target.NumberScore) : "");
+            int read = target.Reading;
+            live.Text = "圖示 " + Percent(target.IconScore) + (number ? "　數字 " + Percent(target.NumberScore) : "") + "　辨識為 " + (read < 0 ? "無" : read.ToString(CultureInfo.InvariantCulture));
         };
         refresh();
     }
@@ -6267,16 +6613,24 @@ class SettingsWindow : Form, IMessageFilter
         light.Selected = !Ui.Dark; dark.Selected = Ui.Dark;
         Row("配色", light, dark);
         AppearanceSection();
-        SystemSection();
         Section("懸浮圖示");
         Row("鎖定圖示位置", Switch(TimerWindow.Locked, on => { TimerWindow.Locked = on; cfg.Set("overlay.locked", on ? 1 : 0); cfg.Save(); }), Hint("避免不小心拖動", 260));
+        if (CaptureGuard.Supported)
+        {
+            Row("辨識時看穿圖示", Switch(TimerWindow.SeeThrough, on =>
+            {
+                TimerWindow.SeeThrough = on; cfg.Set("overlay.seethrough", on ? 1 : 0); cfg.Save();
+                foreach (TimerWindow t in timers) t.ApplyUnseen();
+            }), Hint("錄影、直播、截圖也拍不到圖示", 290));
+        }
+        else Note("這個 Windows 版本不支援看穿懸浮圖示（需要 Windows 10 2004 以上），請不要把圖示蓋在辨識區域上。");
         Row("圖示不透明度 %", Number(cfg.Num("overlay.opacity", 100), 20, 100, 0, act.SetOpacity));
         Row("全部預設底色", ColorButton(ColorTranslator.FromHtml(cfg["overlay.back", "#2F5D8C"]), c => { cfg.Set("overlay.back", ColorTranslator.ToHtml(c)); cfg.Save(); act.LookChanged(); Later(() => { }); }),
             Make("恢復預設", 100, () => { cfg.Set("overlay.back", ""); cfg.Save(); act.LookChanged(); Later(() => { }); }));
         Note("底色與透明度可在各計時器的「顯示」區單獨設定；沒設定底色的套用這裡。");
         Row("單列水平對齊", Switch(cfg.Num("align.on", 0) != 0, act.SetAlign), Hint("顯示中的圖示排成一列", 260));
         Row("全部大小 %", Make("50", 60, () => ZoomAll(50)), Make("64", 60, () => ZoomAll(64)), Make("80", 60, () => ZoomAll(80)), Make("100", 60, () => ZoomAll(100)), Make("130", 60, () => ZoomAll(130)));
-
+        SystemSection();
     }
 
     void SystemSection()
@@ -6729,6 +7083,8 @@ class App : ApplicationContext
         ScreenTarget.Cfg = cfg;
         Ui.Use(cfg["ui.theme", "light"] == "dark");
         TimerWindow.Locked = cfg.Num("overlay.locked", 0) != 0;
+        TimerWindow.SeeThrough = cfg.Num("overlay.seethrough", 1) != 0;
+        Log.Write("capture_guard", "supported=" + CaptureGuard.Supported + " on=" + TimerWindow.SeeThrough);
 
         string[] skills = Enumerable.Range(1, 10).Select(n => "按鍵 " + n).ToArray();
         if (cfg["chowall.on", ""] == "") cfg.Set("chowall.on", 1);
@@ -6747,10 +7103,11 @@ class App : ApplicationContext
         TimerWindow enc = Add("enc", "寵物鼓舞", 120, true);
         TimerWindow dilation = Add("dilation", "時間膨脹", 29.7, false);
         if (cfg["wind.on", ""] == "") cfg.Set("wind.on", 0);
-        timers.Add(new WindWindow(cfg, "wind", "風之水晶球", timers.Count));
+        timers.Add(new WindWindow(cfg, "wind", "風之水晶球", 15, timers.Count));
 
         Add("IceQueen", "冰之女王", 60, false);
-        Add("BookofFate", "命運的預言書", 30, false);
+        if (cfg["BookofFate.on", ""] == "") cfg.Set("BookofFate.on", 0);
+        timers.Add(new WindWindow(cfg, "BookofFate", "命運的預言書", 30, timers.Count));
 
         AddHorary();
         foreach (string[] moon in new[] { new[] { "moon_half", "半月" }, new[] { "moon_new", "朔月" }, new[] { "moon_full", "滿月/赤月" } })
@@ -6763,13 +7120,14 @@ class App : ApplicationContext
         timers.Add(addps);
         if (cfg["boss.on", ""] == "") cfg.Set("boss.on", 0);
         if (cfg["boss.snd", ""] == "") cfg.Set("boss.snd", 1);
+        if (cfg["boss.counter.on", ""] == "") { cfg.Set("boss.counter.on", Sound.On("boss.counter") ? 1 : 0); cfg.Set("boss.counter.snd", 1); } // 提示音預設開啟
         boss = new BossWindow(cfg, "boss", "強者排熱", timers.Count);
         timers.Add(boss);
 
         nebron = new NebronControl(cfg, () => watch.Elapsed.TotalSeconds - frozen, timers);
 
         chowallTarget = new ScreenTarget("chowall", true, 0.5,
-            () => { if (!addps.On || chowall.Active) chowall.ScreenTrigger(); }, // ADD 模式停止中時，畫面辨識不自行啟動
+            () => { if (!addps.On || chowall.Active) chowall.ScreenTrigger(); else Log.Write("trigger_ignored", "id=chowall reason=add_stopped"); }, // ADD 模式停止中時，畫面辨識不自行啟動
             anyNumber: true, canRefresh: true);
         targets.Add(chowallTarget);
         targets.Add(new ScreenTarget("dilation", false, 0.82, dilation.Clock.Start, anyNumber: true, buffSeconds: 6));
@@ -6886,15 +7244,16 @@ class App : ApplicationContext
         shown = ShownForms();
     }
 
-    static ScreenTarget Recognize(CustomWindow t) { return new ScreenTarget(t.Id, true, 0.7, t.Clock.Start, buffSeconds: 1, iconOnly: true, areaId: t.ScanArea == "" ? null : t.ScanArea) { On = t.On }; }
+    static ScreenTarget Recognize(CustomWindow t) { return new ScreenTarget(t.Id, true, 0.7, () => { if (t.Repeat || !t.Clock.Running) t.Clock.Start(); }, buffSeconds: 1, iconOnly: true, areaId: t.ScanArea == "" ? null : t.ScanArea) { On = t.On }; }
     void RecognitionChanged(CustomWindow t) { watcher.SetTarget(t.Id, Program.HasUserMatch(t.Id) ? Recognize(t) : null); }
 
     ScreenTarget RecognizeEffect(string id)
     {
         TimerWindow t = timers.Find(x => x.Id == id);
         var wind = t as WindWindow;
-        Action start = () => { if (wind != null) wind.ScreenSeen(); else if (!t.Clock.Running) t.Clock.Start(); };
-        return new ScreenTarget(id, true, 0.7, start, buffSeconds: 1, iconOnly: true, areaId: ScreenWatcher.EffectAreaId) { On = t.On };
+        ScreenTarget made = null;
+        Action start = () => { if (wind != null) wind.ScreenSeen(made.AtStart); else if (!t.Clock.Running) t.Clock.Start(); };
+        return made = new ScreenTarget(id, true, 0.7, start, buffSeconds: 1, iconOnly: true, areaId: ScreenWatcher.EffectAreaId) { On = t.On && (wind == null || wind.Scan) };
     }
     void EffectChanged(string id) { watcher.SetTarget(id, Program.HasMatch(id) ? RecognizeEffect(id) : null); }
 
@@ -7106,7 +7465,6 @@ static class Program
         using (var b = new Bitmap(path)) return new Bitmap(b);
     }
 
-    public const string Build = "2027-01-02 第18版";
     public static EventWaitHandle ShowRequest, ShowReply;
 
     [STAThread]
