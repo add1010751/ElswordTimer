@@ -192,6 +192,49 @@ class IconFinder
         return found;
     }
 
+    // 圖示上的數字是否為「11」。只看字高中段：剛好兩根直筆、沒有其他筆畫，粗體或有底線的字型也適用
+    public bool IsEleven(Shot s, Rectangle icon)
+    {
+        int top = icon.Y + (int)(23 * scale), bottom = Math.Min(s.H, icon.Y + (int)Math.Ceiling(41 * scale));
+        int left = icon.X + (int)(20 * scale), right = Math.Min(s.W, icon.X + (int)(42.5 * scale));
+        int peak = 0;
+        for (int y = top; y < bottom; y++) for (int x = left; x < right; x++) peak = Math.Max(peak, s.White(x, y));
+        if (peak < 170) return false;
+        int ink = peak * 55 / 100;
+        int first = -1, last = -1;
+        for (int y = top; y < bottom; y++)
+            for (int x = left; x < right; x++)
+                if (s.White(x, y) >= ink) { if (first < 0) first = y; last = y; break; }
+        int height = last - first + 1;
+        if (first < 0 || height < 9 * scale) return false;
+        int from = first + height * 45 / 100, to = first + height * 75 / 100; // 避開頂端的勾和底線
+        var stems = new List<int>(); // 每根直筆的左右緣
+        bool inside = false;
+        for (int x = left; x < right; x++)
+        {
+            int filled = 0;
+            for (int y = from; y < to; y++) if (s.White(x, y) >= ink) filled++;
+            bool full = filled >= (to - from) * 0.8;
+            if (filled > 0 && !full) return false; // 斜線或彎曲的筆畫：不是 1
+            if (full && !inside) { stems.Add(x); stems.Add(x); }
+            if (full) stems[stems.Count - 1] = x;
+            inside = full;
+        }
+        if (stems.Count != 4) return false;
+        // 直筆要幾乎貫穿整個字高，排除 6、8、9 的半邊
+        int up = first + height / 5, down = last + 1 - height / 20;
+        Func<int, int, bool> tall = (a, b) => Enumerable.Range(a, b - a + 1).Any(x => Enumerable.Range(up, down - up).Count(y => s.White(x, y) >= ink) >= (down - up) * 0.85);
+        if (!tall(stems[0], stems[1]) || !tall(stems[2], stems[3])) return false;
+        // 「0」中段也是兩根直筆，但頂端相連
+        for (int x = stems[1] + 1; x < stems[2]; x++)
+        {
+            bool clear = true;
+            for (int y = first; y < first + Math.Max(1, height / 5); y++) if (s.White(x, y) >= ink) clear = false;
+            if (clear) return true;
+        }
+        return false;
+    }
+
     // 左上角是否有黃色的「x2」字樣
     public bool HasStackMark(Shot s)
     {
@@ -438,6 +481,26 @@ class StartNumber
         foreach (double grow in new[] { 1, 0.94, 1.06 })
             foreach (float dx in new[] { 0f, 0.5f })
                 foreach (float dy in new[] { 0f, 0.5f }) faces.Add(Draw(icon, scale, grow, dx, dy));
+    }
+
+    // 直接取自目前畫面的圖示：大小和畫法完全相同，不必嘗試其他縮放
+    StartNumber(Bitmap seen)
+    {
+        size = seen.Width;
+        faces.Add(Draw(seen, size / 44.0, 1, 0, 0));
+    }
+    public static StartNumber From(Shot s, Rectangle icon)
+    {
+        icon = Rectangle.Intersect(icon, new Rectangle(0, 0, s.W, s.H));
+        int side = Math.Min(icon.Width, icon.Height);
+        if (side < 16) return null;
+        using (var b = new Bitmap(side, side, PixelFormat.Format32bppArgb))
+        {
+            BitmapData bd = b.LockBits(new Rectangle(0, 0, side, side), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            for (int y = 0; y < side; y++) Marshal.Copy(s.D, (icon.Bottom - side + y) * s.Stride + (icon.Right - side) * 4, bd.Scan0 + y * bd.Stride, side * 4);
+            b.UnlockBits(bd);
+            return new StartNumber(b);
+        }
     }
 
     Face Draw(Bitmap icon, double scale, double grow, float dx, float dy)
@@ -738,10 +801,23 @@ class TimerWindow : Form
     public float Zoom = 1;
     public const int MaxRadius = Side / 2;
     // 外觀設定（全部懸浮框共用）
-    protected virtual bool CanWiden { get { return true; } }
-    bool Wide { get { return CanWiden && cfg["overlay.shape", "square"] == "wide"; } }
-    protected int BoxWidth { get { return Wide ? Side * 2 : Side; } }
-    int Radius { get { return (int)Math.Max(0, Math.Min(MaxRadius, cfg.Num("overlay.radius", 0))); } }
+    public virtual bool CanWiden { get { return true; } }
+    // 形狀：overlay.shape 為 custom 時，各計時器用自己的設定
+    public const double MaxRatio = 4;
+    public virtual double Ratio { get { string all = cfg["overlay.shape", "square"]; return !CanWiden ? 1 : all == "custom" ? OwnRatio : all == "wide" ? 2 : 1; } } // 寬是高的幾倍
+    public double OwnRatio
+    {
+        get
+        {
+            string own = cfg[Id + ".shape", "square"];
+            return own == "wide" ? 2 : Math.Max(1, Math.Min(MaxRatio, cfg.Num(Id + ".shape", 1)));
+        }
+    }
+    public void SetOwnRatio(double ratio) { cfg.Set(Id + ".shape", ratio); cfg.Save(); ApplyLook(); }
+    protected int BoxWidth { get { return (int)Math.Round(Side * Ratio); } }
+    protected virtual float MaxZoom { get { return 2; } }
+    protected virtual float RoundPixels { get { return Radius * Zoom; } } // 圓角的實際像素
+    protected int Radius { get { return (int)Math.Max(0, Math.Min(MaxRadius, cfg.Num("overlay.radius", 0))); } }
     bool Gradient { get { return cfg.Num("overlay.gradient", 0) != 0; } }
 
     public void ApplyZoom()
@@ -757,7 +833,7 @@ class TimerWindow : Form
         Region old = Region;
         if (Radius == 0 || !layerFailed) Region = null;
         else
-            using (GraphicsPath p = Ui.Round(new RectangleF(0, 0, ClientSize.Width, ClientSize.Height), Radius * Zoom))
+            using (GraphicsPath p = Ui.Round(new RectangleF(0, 0, ClientSize.Width, ClientSize.Height), RoundPixels))
                 Region = new Region(p);
         if (old != null) old.Dispose();
     }
@@ -780,7 +856,7 @@ class TimerWindow : Form
     {
         bool label;
         icon = Artwork.Load(cfg, Id, Title, out label);
-        wideArt = Artwork.LoadWide(Id);
+        wideArt = Artwork.LoadWide(Id, Math.Max(2, Ratio));
         fill = CustomFill != "" ? ColorTranslator.FromHtml(CustomFill)
             : label ? ColorTranslator.FromHtml(cfg[Id + ".back", "#2F5D8C"]) : Color.Black;
         face = label && (CustomFill != "" || BackAlpha < 100 || TextPercent != 100) ? Artwork.Label(Title, fill, true, (float)(TextPercent / 100)) : icon;
@@ -791,7 +867,7 @@ class TimerWindow : Form
     protected Image face;   // 懸浮視窗實際畫的圖（文字標籤在自訂底色時不含底色）
     protected Image wideArt; // 長方形時使用的寬圖；不是寬圖時為 null
     protected Color fill;   // 底色
-    string CustomFill { get { string own = cfg[Id + ".fill", ""]; return own != "" ? own : cfg["overlay.back", ""]; } }
+    protected string CustomFill { get { string own = cfg[Id + ".fill", ""]; return own != "" ? own : cfg["overlay.back", ""]; } }
     public int BackAlpha { get { return (int)Math.Max(0, Math.Min(100, cfg.Num(Id + ".fillalpha", 100))); } }
     public Color Fill { get { return fill; } }
     public void SetFill(Color color) { cfg.Set(Id + ".fill", ColorTranslator.ToHtml(color)); cfg.Save(); ApplyLook(); }
@@ -845,7 +921,7 @@ class TimerWindow : Form
         StartPosition = FormStartPosition.Manual;
         Location = new Point((int)cfg.Num(id + ".x", 600 + order % 7 * (Side + 6)), (int)cfg.Num(id + ".y", 100 + order / 7 * (Side + 6)));
         MinimumSize = new Size(1, 1);
-        Zoom = (float)Math.Max(0.5, Math.Min(2, cfg.Num(id + ".zoom", 1)));
+        Zoom = (float)Math.Max(0.5, Math.Min(MaxZoom, cfg.Num(id + ".zoom", 1)));
         ApplyZoom();
         Recenter(order);
         TopMost = true; ShowInTaskbar = false; DoubleBuffered = true; BackColor = Color.Black;
@@ -902,11 +978,11 @@ class TimerWindow : Form
     public virtual void Reset() { Clock.Stop(); awakenLeft = -1; } // 重設全部狀態
     public virtual void ResetCountdown() { if (Clock.Running) Clock.Start(); } // 倒數秒數從頭開始
     public virtual void ResetByKey() { Reset(); }                // 連按兩下重設鍵
-    // 覺醒觸發：按覺醒鍵或藥水鍵後，經過覺醒延遲才開始倒數
+    // 覺醒觸發：按覺醒鍵後經過覺醒延遲才開始倒數，藥水鍵立即開始
     // 只靠覺醒啟動的項目（沒有觸發鍵），覺醒觸發預設開啟
     static readonly string[] AwakenOnly = { "artifact", "dusk", "overpower", "guardian", "focus", "IceQueen", "BookofFate" };
     // 不提供覺醒觸發的項目
-    static readonly string[] NoAwaken = { "baekgwi", "dogma", "steel", "enc", "dilation", "wind", "boss", "horary", "chowall" };
+    static readonly string[] NoAwaken = { "baekgwi", "dogma", "steel", "enc", "dilation", "wind", "boss", "horary", "chowall", MemoWindow.TextId, MemoWindow.ImageId };
     bool AwakenByDefault { get { return Array.IndexOf(AwakenOnly, Id) >= 0 || Id.StartsWith("moon_", StringComparison.Ordinal); } }
     public bool CanUseAwaken { get { return Array.IndexOf(NoAwaken, Id) < 0; } }
     public bool AwakenTrigger { get { return CanUseAwaken && cfg.Num(Id + ".awaken", AwakenByDefault ? 1 : 0) != 0; } set { cfg.Set(Id + ".awaken", value ? 1 : 0); cfg.Save(); if (!value) awakenLeft = -1; } }
@@ -967,7 +1043,9 @@ class TimerWindow : Form
             using (var brush = new SolidBrush(color)) g.FillRectangle(brush, inner);
             g.CompositingMode = CompositingMode.SourceOver;
             // 圖片完整顯示並置中，不拉伸
-            Image shown = Wide && wideArt != null ? wideArt : face;
+            // 框太窄、寬圖會縮得太小時，改用方形圖
+            bool roomy = wideArt != null && Ratio > 1 && Ratio * wideArt.Height / wideArt.Width >= 0.75;
+            Image shown = roomy ? wideArt : face;
             float scale = Math.Min((float)inner.Width / shown.Width, (float)inner.Height / shown.Height);
             int width = (int)Math.Round(shown.Width * scale), height = (int)Math.Round(shown.Height * scale);
             var art = new Rectangle(inner.X + (inner.Width - width) / 2, inner.Y + (inner.Height - height) / 2, width, height);
@@ -977,7 +1055,7 @@ class TimerWindow : Form
 
     protected override void OnPaint(PaintEventArgs e) { if (!layered) Compose(e.Graphics); }
 
-    void Compose(Graphics g)
+    protected virtual void Compose(Graphics g)
     {
         g.ScaleTransform(Zoom, Zoom);
         DrawTimer(g);
@@ -1074,7 +1152,7 @@ class TimerWindow : Form
         {
             using (Graphics g = Graphics.FromImage(round))
             using (var brush = new TextureBrush(square))
-            using (GraphicsPath p = Ui.Round(new RectangleF(0, 0, square.Width, square.Height), Radius * Zoom))
+            using (GraphicsPath p = Ui.Round(new RectangleF(0, 0, square.Width, square.Height), RoundPixels))
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.PixelOffsetMode = PixelOffsetMode.Half;
@@ -1133,7 +1211,8 @@ class TimerWindow : Form
         if (mask && sweep > 0.5f)
             using (var pie = new GraphicsPath())
             {
-                pie.AddPie(BoxWidth / 2f - Side * 1.5f, -Side, Side * 3, Side * 3, -90, sweep);
+                float reach = Math.Max(Side * 1.5f, BoxWidth); // 扇形要蓋到最遠的角落
+                pie.AddPie(BoxWidth / 2f - reach, Side / 2f - reach, reach * 2, reach * 2, -90, sweep);
                 g.SetClip(pie);
                 g.SetClip(new Rectangle(0, 0, BoxWidth, Side), CombineMode.Intersect);
                 DrawIcon(g, 0.5f);
@@ -1395,7 +1474,7 @@ class DigitReader
             line = line.GetRange(from, to - from + 1);
             Rectangle left = line[0].Item1;
             bool prefix = boxes.Any(b => b.Item1.Height >= tall.Height * 0.55 && b.Item1.Height < tall.Height * 0.85 && b.Item1.Right <= left.Left + 2
-                && left.Left - b.Item1.Right <= tall.Height * 1.2 && b.Item1.Top >= tall.Top && b.Item1.Bottom <= tall.Bottom + 2);
+                && left.Left - b.Item1.Right <= tall.Height * 3 && b.Item1.Top >= tall.Top && b.Item1.Bottom <= tall.Bottom + 2);
             boxes = boxes.Except(line).ToList();
             if (line.Any(b => b.Item1.Width > b.Item1.Height * 1.2)) continue; // 光條、斜線，或黏在一起的字
             lines.Add(new Line { Prefix = prefix, Glyphs = line.Select(b =>
@@ -1408,13 +1487,21 @@ class DigitReader
         return lines;
     }
 
-    // 整張畫面的層數；只有一位數時左邊必須有 x，避免把背景雜訊當成數字
+    int lastValue = int.MaxValue, lastHeight; // 上次讀到的層數與字高
+    const int NearlyDead = 30;
+
+    // 整張畫面的層數。只有一位數時容易和背景雜訊混淆：左邊要有 x，或血量本來就快見底且字高相同
     public int Read(bool[,] mask)
     {
-        foreach (Line line in Lines(mask).Where(l => l.Glyphs.Count > 1 || l.Prefix).OrderByDescending(l => l.Glyphs.Count))
+        foreach (Line line in Lines(mask).OrderByDescending(l => l.Glyphs.Count))
         {
+            int height = line.Glyphs.Max(g => g.GetLength(1));
+            bool expected = lastValue < NearlyDead && Math.Abs(height - lastHeight) <= Math.Max(2, lastHeight / 6);
+            if (line.Glyphs.Count == 1 && !line.Prefix && !expected) continue;
             int value = Read(line.Glyphs);
-            if (value >= 0) return value;
+            if (value < 0) continue;
+            lastValue = value; lastHeight = height;
+            return value;
         }
         return -1;
     }
@@ -1459,15 +1546,19 @@ class DigitReader
 class BossState
 {
     const int Stable = 3;
-    public const int NextBoss = 100; // 比上次的層數多這麼多條才算下一隻 BOSS；回血不算
+    public const int NextBoss = 31; // 比上次的層數多出最大血量的百分之幾，才算下一隻 BOSS；較少的視為回血
     readonly Queue<int> recent = new Queue<int>();
     public int Max { get; private set; }
     public int Value { get; private set; }
     public int Live { get; private set; } // 最新讀到的層數，只供顯示；讀不到時保留上一個
     public bool Vent { get; private set; }
     public int Lead; // 比 50% 提前幾條切換成排熱
+    public const int CounterPercent = 30; // 反擊魔法石：剩餘血量到最大值的百分之幾時提示，每隻 BOSS 一次
+    bool counterUsed, counterHit;
+    public bool Low { get { return Max > 0 && Value * 100L <= Max * (long)CounterPercent; } }
+    public bool TakeCounter() { bool hit = counterHit; counterHit = false; return hit; }
 
-    public void Clear() { recent.Clear(); Max = Value = Live = 0; Vent = false; }
+    public void Clear() { recent.Clear(); Max = Value = Live = 0; Vent = counterUsed = counterHit = false; }
 
     // 回傳 true 表示這一下切換成排熱
     public bool Feed(int value)
@@ -1480,11 +1571,105 @@ class BossState
         if (recent.Count < Stable) return false;
         int first = recent.Peek(), rise = first - Value; // 採用最早的一筆：後面的偏低誤讀不會拉低基準，造成假的回升
         Value = first;
-        if (Max == 0 || rise >= NextBoss) { Max = first; Vent = false; return false; }
+        if (Max == 0 || rise * 100L > Max * (long)NextBoss) { Max = first; Vent = counterUsed = false; return false; }
         if (!Vent && first > Max) Max = first; // 開場血條還在填滿時讀到的最大值偏低
+        if (!counterUsed && Low) counterUsed = counterHit = true;
         if (Vent || first > Math.Min(Max / 2 + Lead, Max - 1)) return false; // 提前再多也要先掉過血才切換
         Vent = true;
         return true;
+    }
+}
+
+// 高熵便條：不計時、不觸發，只顯示文字或一張圖片
+class MemoWindow : TimerWindow
+{
+    public const string TextId = "memo_text", ImageId = "memo_214";
+    public const double LeastRatio = 0.2, MostRatio = 15;
+    public const int MostZoom = 12;
+    static readonly string ImagePath = Path.Combine("images", "Demonstration", "10.png");
+    static readonly string PreviewPath = Path.Combine("images", "Demonstration", "11.png"); // 設定介面清單的小圖
+    Bitmap picture; // 沒有圖片時為 null
+
+    public MemoWindow(Ini cfg, string id, string title, int order) : base(cfg, id, title, 1, order, new string[0]) { }
+    public bool IsText { get { return Id == TextId; } }
+    public string Content { get { return cfg[Id + ".text", ""]; } set { cfg.Set(Id + ".text", value); cfg.Save(); Invalidate(); } }
+    public double DefaultRatio { get { return IsText ? 8 : 5.5; } }
+    public static double DefaultZoom(string id) { return id == TextId ? 0.8 : 1; }
+    static double Clamp(double ratio) { return Math.Max(LeastRatio, Math.Min(MostRatio, ratio)); }
+    public override double Ratio { get { return Clamp(cfg.Num(Id + ".ratio", DefaultRatio)); } }
+    public void SetRatio(double? ratio) { cfg.Set(Id + ".ratio", ratio.HasValue ? (object)ratio.Value : ""); cfg.Save(); ApplyZoom(); }
+    public override bool CanWiden { get { return false; } }
+    protected override float MaxZoom { get { return MostZoom; } }
+    protected override float RoundPixels { get { return Radius; } } // 便條可以放很大，圓角不跟著放大
+
+    public override void ReloadArt()
+    {
+        if (!IsText && picture == null) picture = Artwork.LoadWhole(Program.PathOf(ImagePath));
+        // 沒有預覽圖時用機制圖的中間部分，再沒有就用文字
+        Image preview = IsText ? null : Artwork.LoadSquare(Program.PathOf(PreviewPath)) ?? Artwork.LoadSquare(Program.PathOf(ImagePath));
+        icon = face = preview ?? Artwork.Label(IsText ? "便條" : "214", Color.FromArgb(90, 70, 130), false);
+        wideArt = null;
+        fill = CustomFill != "" ? ColorTranslator.FromHtml(CustomFill) : Color.Black;
+    }
+
+    // 任何按鍵、覺醒、暫停都不影響便條
+    public override void KeyPressed(int key) { }
+    public override void Advance(double dt) { }
+
+    // 不使用計時器的縮放繪圖：直接以實際像素繪製，外框和文字才不會跟著變粗、變糊
+    protected override void Compose(Graphics g)
+    {
+        int w = ClientSize.Width, h = ClientSize.Height, edge = Bordered ? 2 : 0;
+        g.CompositingMode = CompositingMode.SourceCopy;
+        // 至少保留 1，完全透明時仍可拖曳
+        using (var back = new SolidBrush(Color.FromArgb(Math.Max(1, BackAlpha * 255 / 100), fill))) g.FillRectangle(back, 0, 0, w, h);
+        g.CompositingMode = CompositingMode.SourceOver;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        var inner = new RectangleF(edge, edge, w - edge * 2, h - edge * 2);
+        if (picture != null)
+        {
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            float scale = Math.Min(inner.Width / picture.Width, inner.Height / picture.Height), pw = picture.Width * scale, ph = picture.Height * scale;
+            g.DrawImage(picture, new RectangleF(inner.X + (inner.Width - pw) / 2, inner.Y + (inner.Height - ph) / 2, pw, ph));
+        }
+        else DrawText(g, IsText ? Content.Trim() == "" ? "（尚未輸入文字）" : Content.Trim() : "缺少 app\\" + ImagePath, RectangleF.Inflate(inner, -6, -4));
+        if (edge > 0)
+            using (GraphicsPath p = Ui.Round(new RectangleF(1, 1, w - 2, h - 2), Math.Max(0.1f, RoundPixels)))
+            using (var pen = new Pen(Color.FromArgb(214, 184, 40), edge)) g.DrawPath(pen, p);
+    }
+
+    // 自動換行，並用放得下的最大字級；「文字大小」再依比例縮小
+    void DrawText(Graphics g, string text, RectangleF box)
+    {
+        if (box.Width < 8 || box.Height < 8) return;
+        using (var family = new FontFamily("Microsoft JhengHei UI"))
+        using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+        {
+            float low = 6, high = Math.Max(7, box.Height);
+            while (high - low > 0.5f)
+            {
+                float size = (low + high) / 2;
+                if (Fits(g, family, sf, text, size, box)) low = size; else high = size;
+            }
+            float em = Math.Max(6, low * (float)Math.Min(1, TextPercent / 100));
+            using (var path = new GraphicsPath())
+            using (var pen = new Pen(Color.Black, Math.Max(2, em / 7)) { LineJoin = LineJoin.Round })
+            using (var ink = new SolidBrush(Tint))
+            {
+                path.AddString(text, family, (int)FontStyle.Bold, em, box, sf);
+                g.DrawPath(pen, path); g.FillPath(ink, path);
+            }
+        }
+    }
+    static bool Fits(Graphics g, FontFamily family, StringFormat sf, string text, float size, RectangleF box)
+    {
+        using (var font = new Font(family, size, FontStyle.Bold, GraphicsUnit.Pixel))
+        {
+            // 英數字串不從中間斷開，最長的一段也要放得下；中文可以在任何地方換行
+            if (Regex.Matches(text, "[!-~]+").Cast<Match>().Any(word => g.MeasureString(word.Value, font).Width > box.Width)) return false;
+            return g.MeasureString(text, font, (int)box.Width, sf).Height <= box.Height;
+        }
     }
 }
 
@@ -1492,7 +1677,7 @@ class BossState
 class BossWindow : TimerWindow
 {
     public readonly BossState State = new BossState();
-    Image strong, vent;
+    Image strong, vent, counter;
     public BossWindow(Ini cfg, string id, string title, int order) : base(cfg, id, title, 1, order, new string[0]) { State.Lead = Math.Max(0, (int)cfg.Num(id + ".lead", 0)); }
     public void SetLead(double layers) { State.Lead = (int)layers; cfg.Set(Id + ".lead", State.Lead); cfg.Save(); }
 
@@ -1501,6 +1686,7 @@ class BossWindow : TimerWindow
         base.ReloadArt();
         strong = Picture("CodeofHonor", "強者", Color.FromArgb(150, 40, 40));
         vent = Picture("EngineCoolingSystem", "排熱", Color.FromArgb(0, 105, 150));
+        counter = Picture("StoneofRetaliation", "反擊", Color.FromArgb(95, 60, 140));
         face = icon = strong;
         wideArt = null;
     }
@@ -1510,7 +1696,8 @@ class BossWindow : TimerWindow
     }
 
     protected override bool Showing { get { return false; } }
-    public override Image Art { get { return State.Vent ? vent : strong; } }
+    bool CounterOn { get { return Sound.On(Id + ".counter"); } } // 反擊魔法石的開關同時控制提示音和圖片
+    public override Image Art { get { return CounterOn && State.Low ? counter : State.Vent ? vent : strong; } }
     protected override void BeforeDraw() { face = Art; }
     // 下方顯示即時血量，長條是剩餘比例；還沒讀到時只有空的長條
     protected override void DrawExtra(Graphics g)
@@ -1521,7 +1708,14 @@ class BossWindow : TimerWindow
 
     public void Feed(int value)
     {
-        if (!On || !State.Feed(value)) return;
+        if (!On) return;
+        bool vented = State.Feed(value);
+        if (State.TakeCounter())
+        {
+            Sound.Play(Id + ".counter");
+            Log.Write("boss_counter", "value=" + State.Value + " max=" + State.Max);
+        }
+        if (!vented) return;
         Sound.Play(Id);
         Log.Write("boss_vent", "value=" + State.Value + " max=" + State.Max);
     }
@@ -1741,15 +1935,85 @@ class ScreenTarget
     public volatile bool Weak;
     StartNumber start;
     public void ApplyLevels() { IconLevel = Level(Id, "iconlevel", DefaultIconLevel); NumberLevel = Level(Id, "numberlevel", NumberDefault(Id)); }
+    // 增益剛出現時，把畫面上的數字記成範本；增益未結束又看到同一個數字就是被刷新。
+    // 內建圖的字型和大小與畫面不完全相同，分不清 36 和 26、35，所以只在還沒有範本時使用，並提高門檻
+    const double SameNumber = 0.92, BuiltInRefresh = 0.85, SecondLook = 0.4;
+    readonly StartNumber[] own = new StartNumber[2]; // 剛出現、以及稍後各一張：第一張可能還在淡入
+    public void SeeRefreshable(double now, Shot s)
+    {
+        bool number = Finder.HasNumber(s);
+        bool start = false;
+        if (number)
+        {
+            double level = own[0] == null ? BuiltInRefresh : SameNumber;
+            NumberScore = own[0] == null ? BuiltInScore(s) : own.Where(n => n != null).Max(n => n.Score(s, Finder.Found));
+            start = NumberScore >= level;
+        }
+        double before = triggerTime;
+        bool first = armed;
+        UpdateNumber(now, number || !armed, start ? 1 : 0); // 圖示還在就不算消失，只是數字一時讀不到
+        if (triggerTime != before && first) { own[0] = StartNumber.From(s, Finder.Found); own[1] = null; freshTime = now; }
+        else if (number && own[1] == null && own[0] != null && now - freshTime >= SecondLook && now - freshTime < 1) own[1] = StartNumber.From(s, Finder.Found);
+    }
+    double BuiltInScore(Shot s) { return start.Score(s, Finder.Found); }
+    double freshTime = -100;
+
     public double ReadStart(Shot s) { return NumberScore = start.Score(s, Finder.Found); }
 
-    // 任一個吻合的圖示顯示起始數字，就回傳最高分
-    public double ReadStartAny(Shot s)
+    // 超越欄的一個圖示。From11：現在的 10 是從 11 倒數下來的，不算觸發
+    class Seen10 { public Rectangle At; public double Time, ElevenFrom = -100, Eleven = -100, Ten = -100; public bool From11, Taken; }
+    readonly List<Seen10> tracks = new List<Seen10>();
+    const double ElevenGap = 1.5, ElevenLeast = 0.25, TenGone = 0.3;
+    public static bool SkipEleven { get { return Cfg.Num("chowall.skip11", 1) != 0; } }
+
+    // 任一個圖示顯示起始數字就回傳 true；同一個圖示前一秒是 11 的不算
+    public bool ReadStartAny(Shot s, double now)
     {
         double best = 0;
-        foreach (Rectangle r in Finder.FindAll(s, IconLevel)) best = Math.Max(best, start.Score(s, r));
-        return NumberScore = best;
+        bool found = false;
+        tracks.RemoveAll(t => now - t.Time > ElevenGap);
+        foreach (Seen10 t in tracks) t.Taken = false;
+        // 同一個圖示相鄰幾個像素都會吻合，合併成一組
+        var icons = new List<List<Rectangle>>();
+        foreach (Rectangle r in Finder.FindAll(s, IconLevel))
+        {
+            List<Rectangle> near = icons.Find(g => Near(g[0], r));
+            if (near == null) icons.Add(new List<Rectangle> { r }); else near.Add(r);
+        }
+        // 先配對位置相同的，剩下的才是增益欄重新排列後移動的圖示
+        var pairs = icons.Select(g => { Seen10 t = tracks.Find(x => !x.Taken && Near(x.At, g[0])); if (t != null) t.Taken = true; return t; }).ToList();
+        for (int i = 0; i < icons.Count; i++)
+        {
+            List<Rectangle> icon = icons[i];
+            double score = icon.Max(r => start.Score(s, r));
+            best = Math.Max(best, score);
+            bool ten = score >= NumberLevel, eleven = !ten && Finder.IsEleven(s, icon[icon.Count / 2]);
+            Seen10 t = pairs[i] ?? tracks.Find(x => !x.Taken && now - x.Eleven <= ElevenGap);
+            if (t == null) tracks.Add(t = new Seen10());
+            t.Taken = true; t.At = icon[0]; t.Time = now;
+            if (t.From11 && now - t.Ten > AbsentSeconds) { t.From11 = false; t.Eleven = -100; } // 消失過再出現的是新的增益
+            if (eleven)
+            {
+                if (now - t.Eleven > ElevenGap) t.ElevenFrom = now;
+                t.Eleven = now; t.From11 = false;
+            }
+            else if (ten)
+            {
+                // 11 要持續看到一小段時間才算，避免剛出現時的單次誤認擋掉真正的觸發
+                if (!t.From11 && now - t.Ten > TenGone && now - t.Eleven <= ElevenGap && t.Eleven - t.ElevenFrom >= ElevenLeast)
+                {
+                    t.From11 = true;
+                    if (SkipEleven) Log.Write("eleven_skip", "id=" + Id);
+                }
+                t.Ten = now;
+            }
+            else if (now - t.Ten > TenGone && t.From11) { t.From11 = false; t.Eleven = -100; } // 已經低於 10，之後再出現 10 就是刷新
+            if (ten && !(t.From11 && SkipEleven)) found = true;
+        }
+        NumberScore = best;
+        return found;
     }
+    static bool Near(Rectangle a, Rectangle b) { return Math.Abs(a.X - b.X) < a.Width / 2 && Math.Abs(a.Y - b.Y) < a.Height / 2; }
 
     // 只認起始數字：消失一段時間後重新出現才算一次觸發，其他倒數數字一律不算
     public void UpdateStart(double now, bool present, bool skip)
@@ -3531,7 +3795,8 @@ class ScreenWatcher
                 }
             }
 
-            if (t.Id == "chowall") { t.UpdateStart(now, t.ReadStartAny(s) >= t.NumberLevel, Skipping(now)); continue; }
+            if (t.Id == "chowall") { t.UpdateStart(now, t.ReadStartAny(s, now), Skipping(now)); continue; }
+            if (t.Id == "enc") { t.SeeRefreshable(now, s); continue; }
             if (t.AnyNumber) { t.UpdateNumber(now, t.IconOnly || t.Finder.HasNumber(s), t.IconOnly ? 0 : t.ReadStart(s)); continue; }
 
             if (t.ReadStart(s) < t.NumberLevel) { t.Gone = true; continue; }
@@ -3869,6 +4134,84 @@ static class GameWindows
     }
 }
 
+// 放大顯示範例圖片；點一下或按 Esc 關閉
+class ExampleWindow : Form
+{
+    public ExampleWindow(string title, Image image)
+    {
+        Text = title;
+        FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false; ShowInTaskbar = false;
+        StartPosition = FormStartPosition.CenterScreen; KeyPreview = true; BackColor = Ui.Back;
+        TopMost = true; // 不被懸浮圖示蓋住
+        // 圖片大於螢幕時縮小，太小時最多放大 2 倍
+        Rectangle area = Screen.FromPoint(Cursor.Position).WorkingArea;
+        double scale = Math.Min(2, Math.Min(area.Width * 0.85 / image.Width, area.Height * 0.8 / image.Height));
+        ClientSize = new Size(Math.Max(Ui.S(240), (int)(image.Width * scale)), Math.Max(Ui.S(60), (int)(image.Height * scale)));
+        var view = new PictureBox { Image = image, SizeMode = PictureBoxSizeMode.Zoom, Dock = DockStyle.Fill, Cursor = Cursors.Hand };
+        view.Click += delegate { Close(); };
+        Controls.Add(view);
+    }
+    protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Ui.DarkTitle(this); }
+    protected override void OnKeyDown(KeyEventArgs e) { base.OnKeyDown(e); if (e.KeyCode == Keys.Escape) Close(); }
+}
+
+// 逐一設定每個計時器的懸浮框形狀：方形、長方形或自訂比例，改了立即套用
+class ShapeWindow : Form
+{
+    const int Columns = 2;
+    public ShapeWindow(IList<TimerWindow> timers, Action changed)
+    {
+        Text = "自訂懸浮框形狀";
+        Font = Ui.Normal; BackColor = Ui.Back; ForeColor = Ui.Bright;
+        if (AppIcon.Current != null) Icon = AppIcon.Current;
+        FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false; ShowInTaskbar = false;
+        StartPosition = FormStartPosition.CenterParent; KeyPreview = true;
+        int cell = Ui.S(444), line = Ui.S(46), lines = (timers.Count + Columns - 1) / Columns, top = Ui.S(56);
+        int body = Math.Min(lines * line, Screen.FromPoint(Cursor.Position).WorkingArea.Height * 7 / 10);
+        ClientSize = new Size(cell * Columns + Ui.S(44), top + body + Ui.S(16));
+        var list = new Panel { AutoScroll = true, BackColor = Ui.Card, Bounds = new Rectangle(Ui.S(12), top, ClientSize.Width - Ui.S(24), body) };
+        Ui.NativeTheme(list);
+        var setters = new List<Action<double>>(); // 每列一個，供「全部」按鈕使用
+        for (int i = 0; i < timers.Count; i++)
+        {
+            TimerWindow t = timers[i];
+            int x = i % Columns * cell, y = i / Columns * line;
+            var image = new Bitmap(t.Art, Ui.S(32), Ui.S(32));
+            var icon = new PictureBox { Image = image, Bounds = new Rectangle(x + Ui.S(12), y + Ui.S(7), Ui.S(32), Ui.S(32)) };
+            icon.Disposed += delegate { image.Dispose(); };
+            list.Controls.Add(icon);
+            list.Controls.Add(Ui.Text(t.Title, Ui.Normal, t.On ? Ui.Bright : Ui.Dim, x + Ui.S(52), y, Ui.S(138), line));
+            if (!t.CanWiden) { list.Controls.Add(Ui.Text("固定方形", Ui.Small, Ui.Dim, x + Ui.S(194), y, Ui.S(150), line)); continue; }
+            var square = new FlatButton { Text = "方形", Bounds = new Rectangle(x + Ui.S(194), y + Ui.S(7), Ui.S(62), Ui.S(32)) };
+            var wide = new FlatButton { Text = "長方形", Bounds = new Rectangle(x + Ui.S(262), y + Ui.S(7), Ui.S(74), Ui.S(32)) };
+            var ratio = new NumericUpDown { Minimum = 1, Maximum = (decimal)TimerWindow.MaxRatio, DecimalPlaces = 2, Increment = 0.1m, Width = Ui.S(62), BorderStyle = BorderStyle.None, Value = (decimal)t.OwnRatio };
+            Control framed = SettingsWindow.Framed(ratio);
+            framed.Location = new Point(x + Ui.S(344), y + Ui.S(7));
+            Action mark = () =>
+            {
+                square.Selected = ratio.Value == 1; wide.Selected = ratio.Value == 2;
+                square.Invalidate(); wide.Invalidate();
+            };
+            ratio.ValueChanged += delegate { t.SetOwnRatio((double)ratio.Value); mark(); changed(); };
+            mark();
+            Action<double> set = value => ratio.Value = (decimal)value; // 值沒變時不會觸發套用
+            square.Click += delegate { set(1); };
+            wide.Click += delegate { set(2); };
+            setters.Add(set);
+            list.Controls.AddRange(new Control[] { square, wide, framed });
+        }
+        var allSquare = new FlatButton { Text = "全部方形", Bounds = new Rectangle(Ui.S(12), Ui.S(12), Ui.S(110), Ui.S(32)) };
+        var allWide = new FlatButton { Text = "全部長方形", Bounds = new Rectangle(Ui.S(130), Ui.S(12), Ui.S(120), Ui.S(32)) };
+        allSquare.Click += delegate { foreach (Action<double> set in setters) set(1); };
+        allWide.Click += delegate { foreach (Action<double> set in setters) set(2); };
+        var close = new FlatButton { Text = "關閉", Bounds = new Rectangle(ClientSize.Width - Ui.S(102), Ui.S(12), Ui.S(90), Ui.S(32)) };
+        close.Click += delegate { Close(); };
+        Controls.AddRange(new Control[] { allSquare, allWide, close, Ui.Text("數字是比例：寬為高的幾倍（1～4）。未啟用的文字較淡", Ui.Small, Ui.Dim, Ui.S(262), Ui.S(12), Ui.S(440), Ui.S(32)), list });
+    }
+    protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Ui.DarkTitle(this); }
+    protected override void OnKeyDown(KeyEventArgs e) { base.OnKeyDown(e); if (e.KeyCode == Keys.Escape) Close(); }
+}
+
 // 備份命名視窗
 class NameDialog : Form
 {
@@ -3920,15 +4263,15 @@ static class Artwork
         return File.Exists(path) ? path : Program.PathOf(Path.Combine("images", (id == "addps" ? "Add_PS" : id) + ".png"));
     }
 
-    // 寬圖（最寬 2:1，超過的部分置中裁掉）；沒有檔案或不是寬圖時回傳 null
-    public static Image LoadWide(string id)
+    // 寬圖（寬最多是高的 most 倍，超過的部分置中裁掉）；沒有檔案或不是寬圖時回傳 null
+    public static Image LoadWide(string id, double most)
     {
         string path = IconPath(id);
         if (!File.Exists(path)) return null;
         using (Image file = Image.FromFile(path))
         {
             if (file.Width <= file.Height) return null;
-            int width = Math.Min(file.Width, file.Height * 2);
+            int width = Math.Min(file.Width, (int)(file.Height * most));
             var b = new Bitmap(width, file.Height, PixelFormat.Format32bppArgb);
             using (Graphics g = Graphics.FromImage(b))
                 g.DrawImage(file, new Rectangle(0, 0, width, file.Height), new Rectangle((file.Width - width) / 2, 0, width, file.Height), GraphicsUnit.Pixel);
@@ -3937,6 +4280,14 @@ static class Artwork
     }
 
     // 讀取圖片並置中裁成正方形；沒有檔案或讀不了時回傳 null
+    // 原比例載入整張圖；不存在或損壞時回傳 null。複製一份，避免鎖住檔案
+    public static Bitmap LoadWhole(string path)
+    {
+        if (!File.Exists(path)) return null;
+        try { using (var file = new Bitmap(path)) return new Bitmap(file); }
+        catch (ArgumentException e) { Log.Write("image_bad", "path=" + path + " error=" + e.Message); return null; }
+    }
+
     public static Image LoadSquare(string path)
     {
         if (!File.Exists(path)) return null;
@@ -3969,10 +4320,10 @@ static class Artwork
         return b;
     }
 
-    // 縮放成高 126、寬 126～252（寬圖保留到 2:1，超出的部分置中裁掉）
-    public static Bitmap Fit(Bitmap source, Rectangle r)
+    // 縮放成高 126，寬圖保留到高的 most 倍，超出的部分置中裁掉
+    public static Bitmap Fit(Bitmap source, Rectangle r, double most = 2)
     {
-        int cropWidth = Math.Max(1, Math.Min(r.Width, r.Height * 2));
+        int cropWidth = Math.Max(1, Math.Min(r.Width, (int)(r.Height * most)));
         int cropHeight = Math.Min(r.Height, cropWidth);
         r = new Rectangle(r.X + (r.Width - cropWidth) / 2, r.Y + (r.Height - cropHeight) / 2, cropWidth, cropHeight);
         int width = Math.Max(126, (int)Math.Round(126.0 * cropWidth / cropHeight));
@@ -3994,11 +4345,12 @@ class CustomWindow : TimerWindow
 {
     // 自動循環中：秒數回到起點繼續循環
     public readonly string Kind;
-    protected override bool CanWiden { get { return Kind == "custom"; } }
+    public override bool CanWiden { get { return Kind == "custom"; } }
     public CustomWindow(Ini cfg, string id, int order)
         : base(cfg, id, cfg[id + ".title", "新計時器"], 30, order, Enumerable.Range(1, 5).Select(n => "快捷鍵 " + n).ToArray())
     {
         Kind = cfg[id + ".kind", "custom"];
+        ApplyLook(); // 基底建構時還不知道種類，形狀要重算
     }
 
     // 畫面辨識使用的框選區域：""＝BUFF欄，其餘是框選區域的設定鍵
@@ -4924,23 +5276,23 @@ class ColorPicker : Form
     }
 }
 
-class SettingsWindow : Form
+class SettingsWindow : Form, IMessageFilter
 {
     static readonly string[][] Tabs = {
         new[] { "general", "一般" }, new[] { "custom", "自訂" }, new[] { "nebron", "內布隆" }, new[] { "options", "設定" }, new[] { "save", "儲存 / 備份" }, new[] { "window", "遊戲視窗" }, new[] { "about", "關於" } };
     static readonly string[][] Groups = {
         new[] { "area", "辨識區域" }, new[] { "titles", "輸出稱號" }, new[] { "synergy", "輔助稱號" }, new[] { "other", "其他功能" },
-        new[] { "awakening", "覺醒" }, new[] { "moon", "諾亞" }, new[] { "strong", "強者排熱" }, new[] { "reset", "重設 / 全域鍵" } };
+        new[] { "awakening", "覺醒" }, new[] { "moon", "諾亞" }, new[] { "memo", "高熵便條" }, new[] { "reset", "重設 / 全域鍵" } };
     // 「自訂」分頁左側的四種計時器，對應 CustomWindow.Kind
     static readonly string[][] Kinds = {
         new[] { "custom", "自訂" }, new[] { "photo", "圖示" }, new[] { "note", "便箋" }, new[] { "screen", "畫面辨識" } };
     static readonly Dictionary<string, string[]> Members = new Dictionary<string, string[]> {
         { "titles", new[] { "baekgwi", "overpower", "dusk", "dogma" } },
         { "synergy", new[] { "steel", "guardian", "focus" } },
-        { "other", new[] { "flow", "enc", "dilation", "wind" } },
+        { "other", new[] { "flow", "enc", "dilation", "wind", "boss" } },
         { "awakening", new[] { "chowall", "artifact", "IceQueen", "BookofFate", "addps" } },
         { "moon", new[] { "moon_new", "moon_half", "moon_full", "horary" } },
-        { "strong", new[] { "boss" } } };
+        { "memo", new[] { MemoWindow.TextId, MemoWindow.ImageId } } };
 
     readonly IList<TimerWindow> timers;
     readonly ScreenWatcher watcher;
@@ -4963,9 +5315,11 @@ class SettingsWindow : Form
 
     public SettingsWindow(Ini cfg, IList<TimerWindow> timers, ScreenWatcher watcher, TitleSwitch titleSwitch, Dictionary<string, KeySlot> global, Actions act, NebronControl nebron)
     {
+        Application.AddMessageFilter(this);
+        Disposed += delegate { Application.RemoveMessageFilter(this); };
         this.nebron = nebron;
         this.cfg = cfg; this.timers = timers; this.watcher = watcher; this.titleSwitch = titleSwitch; this.global = global; this.act = act;
-        Text = "艾爾之光計時器 v1.0.1";
+        Text = "艾爾之光計時器 v1.0.2";
         if (AppIcon.Current != null) Icon = AppIcon.Current;
         Font = Ui.Normal;
         FormBorderStyle = FormBorderStyle.FixedSingle;
@@ -5005,6 +5359,25 @@ class SettingsWindow : Form
                 RedrawWindow(Handle, IntPtr.Zero, IntPtr.Zero, Invalidate | Erase | AllChildren | UpdateNow | Frame);
             }
         }
+    }
+
+    // 滾輪只捲動頁面：停在數字框、滑桿、下拉選單上時不改變設定值（展開中的下拉選單除外）
+    public bool PreFilterMessage(ref Message m)
+    {
+        const int MouseWheel = 0x20A;
+        if (m.Msg != MouseWheel) return false;
+        Control c = Control.FromChildHandle(m.HWnd);
+        while (c != null && !(c is NumericUpDown || c is TrackBar || c is ComboBox)) c = c.Parent;
+        if (c == null) return false;
+        var list = c as ComboBox;
+        if (list != null && list.DroppedDown) return false;
+        Control page = c.Parent; // 所在的捲動頁面（設定頁、自訂形狀視窗）
+        while (page != null && !(page is Panel && ((Panel)page).AutoScroll)) page = page.Parent;
+        if (page == null) return false;
+        var scroll = (Panel)page;
+        int delta = (short)((long)m.WParam >> 16); // 高 16 位元是滾動量，往下為負
+        scroll.AutoScrollPosition = new Point(0, Math.Max(0, -scroll.AutoScrollPosition.Y - delta));
+        return true;
     }
 
     bool? titleDark; // 標題列目前的配色；沒變就不重設
@@ -5108,7 +5481,8 @@ class SettingsWindow : Form
         string selected = picked.ContainsKey(group) ? picked[group] : ids[0];
         Tiles(list, Ui.S(6), ids.Select(Find), selected, group);
         Editor(Ui.S(420), ClientSize.Width - Ui.S(436));
-        TimerPage(Find(selected));
+        var memo = Find(selected) as MemoWindow;
+        if (memo != null) MemoPage(memo); else TimerPage(Find(selected));
     }
 
     void Customs()
@@ -5130,6 +5504,45 @@ class SettingsWindow : Form
         Section("說明");
         Note(kind == "screen" ? "新增後框選一個增益圖示，圖示出現時就會自動倒數。" : kind == "note" ? "便箋是用顏色和文字標示的計時器，不需要圖片。"
             : kind == "photo" ? "圖示計時器可以從畫面裁切圖片，或使用自己的圖片檔。" : "按「新增計時器」，再設定名稱、秒數和快捷鍵。");
+    }
+
+    void MemoPage(MemoWindow t)
+    {
+        Header(t.Title);
+        Section("基本設定");
+        Row("顯示", Switch(t.On, on => { act.Toggle(t, on); Later(() => { }); }), Hint("", 260));
+        if (t.IsText)
+        {
+            var input = new TextBox { Text = t.Content.Replace("\r\n", "\n").Replace("\n", "\r\n"), Multiline = true, AcceptsReturn = true, MaxLength = 500, BorderStyle = BorderStyle.None, Width = Ui.S(345), ScrollBars = ScrollBars.Vertical };
+            input.Height = Ui.S(84);
+            Control framed = Framed(input);
+            framed.Height = input.Height + Ui.S(14);
+            input.Top = Ui.S(7);
+            input.TextChanged += delegate { t.Content = input.Text; };
+            Row("文字", framed);
+
+        }
+        else 
+        Note("直接拖曳懸浮便條即可移動位置。");
+        Section("顯示");
+        Row("大小 %", Number(Math.Round(t.Zoom * 100), 50, MemoWindow.MostZoom * 100, 0, v => { t.Zoom = (float)(v / 100); cfg.Set(t.Id + ".zoom", t.Zoom); cfg.Save(); t.ApplyZoom(); act.Resized(t); }), Hint("100 為一般圖示的高度", 260));
+        Row("比例", Number(t.Ratio, MemoWindow.LeastRatio, MemoWindow.MostRatio, 2, v => { t.SetRatio(v); act.Resized(t); }), Hint("寬為高的幾倍", 120));
+        Row("", Make("恢復預設大小與比例", 180, () =>
+        {
+            t.Zoom = (float)MemoWindow.DefaultZoom(t.Id);
+            cfg.Set(t.Id + ".zoom", t.Zoom);
+            t.SetRatio(null);
+            act.Resized(t);
+            Later(() => { });
+        }));
+        if (t.IsText)
+        {
+            Row("文字顏色", ColorButton(t.Tint, c => { t.Tint = c; t.Invalidate(); }));
+            Row("文字大小 %", Number(Math.Min(100, t.TextPercent), 50, 100, 0, t.SetTextPercent), Hint("100 為放得下的最大字級", 240));
+        }
+        Row("底色", ColorButton(t.Fill, c => { t.SetFill(c); Later(() => { }); }), Make("恢復預設", 100, () => { t.ClearFill(); t.SetFillAlpha(70); Later(() => { }); }));
+        Row("底色不透明度 %", Number(t.BackAlpha, 0, 100, 0, t.SetFillAlpha), Hint("0 為全透明", 120));
+        Row("顯示外框", Switch(t.Bordered, on => t.Bordered = on));
     }
 
     void Tiles(Panel list, int top, IEnumerable<TimerWindow> items, string selected, string key)
@@ -5249,6 +5662,13 @@ class SettingsWindow : Form
         var b = new Button { BackColor = color, FlatStyle = FlatStyle.Flat, Size = new Size(Ui.S(60), Ui.S(26)) };
         b.FlatAppearance.BorderSize = 0;
         Ui.Clip(b, 9);
+        // 加細框，和背景相近的顏色（例如白色）才看得見
+        b.Paint += (sender, e) =>
+        {
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath p = Ui.Round(new RectangleF(0.5f, 0.5f, b.Width - 1.5f, b.Height - 1.5f), Ui.S(9)))
+            using (var pen = new Pen(Color.FromArgb(130, 130, 130))) e.Graphics.DrawPath(pen, p);
+        };
         b.Click += delegate
         {
             Cancel(); editing = true;
@@ -5261,7 +5681,7 @@ class SettingsWindow : Form
     // 一組音效設定：開關、檔案、音量，變更後立即儲存
     void SoundRows(string id, string label)
     {
-        Row(label, Switch(Sound.On(id), on => { cfg.Set(id + ".snd", on ? 1 : 0); cfg.Save(); }));
+        if (label != null) Row(label, Switch(Sound.On(id), on => { cfg.Set(id + ".snd", on ? 1 : 0); cfg.Save(); }));
         FlatButton file = null;
         file = Make(Path.GetFileName(Sound.FileOf(id)), 220, () => PickSound(id, file));
         Row("音效檔", file, Make("試聽", 70, () => TestSound(id)));
@@ -5289,7 +5709,15 @@ class SettingsWindow : Form
     {
         Header(t.Title);
         Section("基本設定");
-        Row("啟用", Switch(t.On, on => { act.Toggle(t, on); Later(() => { }); }));
+        Row(t is BossWindow ? t.Title : "啟用", Switch(t.On, on => { act.Toggle(t, on); Later(() => { }); }));
+        if (t is BossWindow)
+        {
+            // 強者排熱關閉時不能勾選，但保留原本的選擇，重新開啟後恢復
+            string counter = t.Id + ".counter";
+            Toggle stone = Switch(t.On && Sound.On(counter), on => { cfg.Set(counter + ".snd", on ? 1 : 0); cfg.Save(); });
+            stone.Enabled = t.On;
+            Row("反擊魔法石", stone, Hint(t.On ? "血量 " + BossState.CounterPercent + "% 以下時提示並更換圖示" : "需先開啟「強者排熱」", 300));
+        }
         if (t.Unverified) Note("預設秒數未經確認，請依遊戲內冷卻時間調整。", true);
         if (t.Direction != null)
         {
@@ -5301,6 +5729,9 @@ class SettingsWindow : Form
         {
             BossPage(boss);
             Appearance(t, false);
+            Section("反擊魔法石");
+            SoundRows(t.Id + ".counter", null);
+            Note("Boss 血量剩下最大值的 " + BossState.CounterPercent + "% 時播放一次音效，圖示換成反擊魔法石，直到回血超過或換下一隻 Boss。只想換圖片時，把音量調到 0。");
             return;
         }
         var flow = t as FlowWindow;
@@ -5314,7 +5745,7 @@ class SettingsWindow : Form
         }
         if (t.Id == "enc")
         {
-            Note("畫面出現激勵增益時自動開始。基本冷卻 120 秒，扣掉寵物寶石的冷卻減少總和。");
+            Note("畫面出現鼓舞增益時自動開始；增益再次出現，或剩餘秒數跳回起始值時會重新倒數。基本冷卻 120 秒，扣掉寵物寶石的冷卻減少總和。");
             Label shown = Hint("");
             Action show = () => shown.Text = "實際冷卻 " + t.Clock.Duration.ToString("0.#") + " 秒";
             show();
@@ -5351,10 +5782,17 @@ class SettingsWindow : Form
         if (t.Id == "chowall") Note("開始倒數後會一直自動重複，連按兩次重設鍵才停止。");
         if (flow == null && t.Id != "addps" && t.CanUseAwaken) AwakenRow(t);
 
-        if (t.Id == "chowall") ExceptSection(t.On);
         if (t.Id.StartsWith("moon_")) MoonRecognition(t);
         if (ScreenWatcher.EffectIds.Contains(t.Id) && (!(t is WindWindow) || ((WindWindow)t).Scan)) EffectRecognition(t);
         if (t.Id == "chowall" || t.Id == "dilation" || t.Id == "enc" || flow != null) Recognition(t.Id, flow != null ? "流水增益" : t.Title);
+        if (t.Id == "chowall")
+        {
+            Section("BETA");
+            Row("超越圖示檢查", Switch(ScreenTarget.SkipEleven, on => { cfg.Set("chowall.skip11", on ? 1 : 0); cfg.Save(); }), Hint("", 340));
+            Note("只有直接以10出現的超越圖示才會觸發。");
+			Note("如果該觸發時沒有反應，請先關閉這個開關。");
+            ExceptSection(t.On);
+        }
         if (flow != null)
         {
             Section("流水寵物");
@@ -5368,7 +5806,7 @@ class SettingsWindow : Form
 
     void BossPage(BossWindow t)
     {
-        Note("血條層數降到最大值的 50% 以下時，圖示由「強者」換成「排熱」。持續到按重設鍵，或層數一次回升 " + BossState.NextBoss + " 條以上（下一隻 Boss）。");
+        Note("血條層數降到最大值的 50% 以下時，圖示由「強者」換成「排熱」。持續到按重設鍵，或層數一次回升超過最大血量的 " + BossState.NextBoss + "%（下一隻 Boss）。");
         if (!watcher.EffectAreaSet) Note("尚未框選 Boss血條，請到「辨識區域」框選。", true);
         Section("切換時機");
         Row("提前條數", Number(t.State.Lead, 0, 500, 0, t.SetLead), Hint("預設 0，到 50% 才切換", 260));
@@ -5590,13 +6028,35 @@ class SettingsWindow : Form
         AreaPreview("area", watcher.AreaSet, "尚未框選，目前搜尋整個主螢幕。");
         Section("寵物欄");
         PetArea();
+        Example("寵物欄", "1.png");
         AreaPreview("pet", watcher.PetAreaSet, "尚未框選，目前搜尋整個主螢幕。");
         Section("Boss血條");
         Row("Boss血條區域", Make(watcher.EffectAreaSet ? "已框選，重新框選" : "框選區域", 170, () => PickArea("請框選 Boss血條（含 Boss HP 與 Debuff 圖示）的區域（Esc：清除）", watcher.SetEffectArea, 20)));
+        Example("Boss血條", "2.png");
         AreaPreview(ScreenWatcher.EffectAreaId, watcher.EffectAreaSet, "尚未框選，框選後才會辨識 Boss HP 以及 Debuff。");
         Section("月像");
         Row("月像區域", Make(watcher.MoonAreaSet ? "已框選，重新框選" : "框選區域", 170, () => PickArea("請框選月像圖示出現的區域（Esc：清除）", watcher.SetMoon, 20)));
+        Example("月像", "3.png");
         AreaPreview("moon", watcher.MoonAreaSet, "尚未框選，框選後才會辨識月像。");
+    }
+
+    // 框選範例：點文字才載入並顯示圖片
+    void Example(string name, string file)
+    {
+        string path = Path.Combine("images", "Demonstration", file);
+        var link = new LinkLabel { Text = "查看範例圖片", UseMnemonic = false, Font = Ui.Normal, AutoSize = false, Size = new Size(Ui.S(200), Ui.S(28)), TextAlign = ContentAlignment.MiddleLeft,
+            LinkColor = Color.FromArgb(40, 130, 230), ActiveLinkColor = Color.FromArgb(230, 90, 60), BackColor = Color.Transparent };
+        link.LinkClicked += delegate
+        {
+            editing = true;
+            using (Bitmap image = Artwork.LoadWhole(Program.PathOf(path)))
+            {
+                if (image == null) MessageBox.Show(this, "找不到範例圖片 app\\" + path, Text);
+                else using (var window = new ExampleWindow("框選範例：" + name, image)) window.ShowDialog(this);
+            }
+            editing = false;
+        };
+        Row("框選範例", link);
     }
 
     // 顯示框選範圍的大小，並即時映射該區域目前的畫面
@@ -5643,17 +6103,17 @@ class SettingsWindow : Form
         Row("覺醒鍵", Key(global["awaken"]));
         Row("洋蔥鍵", Key(global["onion"]), Hint("藥水覺醒"));
         Row("蘋果鍵", Key(global["apple"]), Hint("藥水覺醒"));
-        Row("覺醒延遲(秒)", Number(cfg.Num("awaken.delay", App.DefaultAwakenDelay), 0, 10, 1, v => { cfg.Set("awaken.delay", v); cfg.Save(); }), Hint("按下後多久開始倒數", 220));
+        Row("覺醒延遲(秒)", Number(cfg.Num("awaken.delay", App.DefaultAwakenDelay), 0, 10, 1, v => { cfg.Set("awaken.delay", v); cfg.Save(); }), Hint("只套用覺醒鍵；藥水覺醒立即開始", 300));
         Note("按下任一鍵，已開啟「覺醒觸發」的項目會在延遲後開始倒數。沒有觸發鍵的項目與月像預設開啟；超越欄只靠畫面辨識，啟用「ADD專用」時才由覺醒鍵控制；其他支援的項目可在各自的「按鍵」區開啟。");
     }
 
-    // 超越欄設定裡的「例外」區塊
+    // 超越欄設定裡的「排除」區塊
     void ExceptSection(bool usable)
     {
-        Section("例外");
+        Section("排除");
         Toggle master = Switch(cfg.Num("except.on", 0) != 0, on => { cfg.Set("except.on", on ? 1 : 0); cfg.Save(); });
         master.Enabled = usable;
-        Row("啟用例外", master, Hint(usable ? "" : "需先啟用「超越欄」", 260));
+        Row("啟用排除", master, Hint(usable ? "" : "需先啟用「超越欄」", 260));
         Note("按下排除鍵後，超越欄暫停偵測 0.8 秒，這段期間出現的超越圖示不會重置倒數。按鍵原本的功能照常。");
         Keys("排除鍵", watcher.PauseKeys);
         Note("左鍵設定，右鍵清除，Esc 取消。");
@@ -5763,14 +6223,29 @@ class SettingsWindow : Form
     // 改完立即套用到所有懸浮框
     void SetLook(string key, string value) { cfg.Set(key, value); cfg.Save(); act.LookChanged(); }
 
+    // 切換成自訂形狀，並開啟視窗逐一設定
+    void ChooseShapes()
+    {
+        string before = cfg["overlay.shape", "square"];
+        // 第一次使用：從目前的形狀開始改
+        if (before != "custom" && !timers.Any(t => cfg.Has(t.Id + ".shape")))
+            foreach (TimerWindow t in timers) cfg.Set(t.Id + ".shape", before == "wide" ? 2 : 1);
+        SetLook("overlay.shape", "custom");
+        editing = true;
+        using (var window = new ShapeWindow(timers.Where(t => !(t is MemoWindow)).ToList(), () => act.Resized(null))) window.ShowDialog(this);
+        editing = false;
+        Later(() => { });
+    }
+
     void AppearanceSection()
     {
         Section("懸浮框外觀設定");
-        bool wide = cfg["overlay.shape", "square"] == "wide";
+        string shape = cfg["overlay.shape", "square"];
         FlatButton square = Make("方形 1:1", 110, () => { SetLook("overlay.shape", "square"); Later(() => { }); }),
-            oblong = Make("長方形 2:1", 110, () => { SetLook("overlay.shape", "wide"); Later(() => { }); });
-        square.Selected = !wide; oblong.Selected = wide;
-        Row("形狀", square, oblong);
+            oblong = Make("長方形 2:1", 110, () => { SetLook("overlay.shape", "wide"); Later(() => { }); }),
+            own = Make("自訂…", 90, ChooseShapes);
+        square.Selected = shape == "square"; oblong.Selected = shape == "wide"; own.Selected = shape == "custom";
+        Row("形狀", square, oblong, own, Hint(shape == "custom" ? "再按一次「自訂」可修改" : "", 220));
         Row("圓角大小", Number(cfg.Num("overlay.radius", 0), 0, TimerWindow.MaxRadius, 0, v => SetLook("overlay.radius", v.ToString(CultureInfo.InvariantCulture))),
             Hint("0 為直角，" + TimerWindow.MaxRadius + " 最圓", 220));
         Row("外框漸層", Switch(cfg.Num("overlay.gradient", 0) != 0, on => SetLook("overlay.gradient", on ? "1" : "0")));
@@ -5843,7 +6318,7 @@ class SettingsWindow : Form
 
     void ZoomAll(int percent)
     {
-        foreach (TimerWindow t in timers) { t.Zoom = percent / 100f; cfg.Set(t.Id + ".zoom", t.Zoom); t.ApplyZoom(); }
+        foreach (TimerWindow t in timers.Where(x => !(x is MemoWindow))) { t.Zoom = percent / 100f; cfg.Set(t.Id + ".zoom", t.Zoom); t.ApplyZoom(); }
         cfg.Save();
         act.Resized(null);
     }
@@ -5982,9 +6457,10 @@ class SettingsWindow : Form
     Bitmap CutIcon(CustomWindow t)
     {
         Bitmap icon = null;
-        bool wide = t.Kind == "custom" && cfg["overlay.shape", ""] == "wide";
-        string guide = "請在要當作圖示的圖片內側拖曳（" + (wide ? "最寬 2:1" : "會裁成正方形") + " / Esc：取消）";
-        Pick(guide, !wide, (shot, r) => { if (!r.IsEmpty) icon = Artwork.Fit(shot, r); }, 12);
+        bool wide = t.Ratio > 1;
+        double most = Math.Max(2, t.Ratio);
+        string guide = "請在要當作圖示的圖片內側拖曳（" + (wide ? "寬最多是高的 " + most.ToString("0.##", CultureInfo.InvariantCulture) + " 倍" : "會裁成正方形") + " / Esc：取消）";
+        Pick(guide, !wide, (shot, r) => { if (!r.IsEmpty) icon = Artwork.Fit(shot, r, most); }, 12);
         return icon;
     }
     Bitmap OpenImage()
@@ -5995,7 +6471,7 @@ class SettingsWindow : Form
             using (var d = new OpenFileDialog { Filter = "圖片檔|*.png;*.jpg;*.jpeg;*.bmp;*.gif", Title = "選擇圖片" })
             {
                 if (d.ShowDialog(this) != DialogResult.OK) return null;
-                using (var b = new Bitmap(d.FileName)) return Artwork.Fit(b, new Rectangle(0, 0, b.Width, b.Height));
+                using (var b = new Bitmap(d.FileName)) return Artwork.Fit(b, new Rectangle(0, 0, b.Width, b.Height), TimerWindow.MaxRatio); // 顯示時再依各自的比例裁切
             }
         }
         catch (ArgumentException) { MessageBox.Show(this, "無法開啟圖片檔。", Text); return null; }
@@ -6268,7 +6744,7 @@ class App : ApplicationContext
         AddTitle("dogma", "Dogma", 30, false, skills);
         AddTitle("guardian", "秘密禁戒守護者", 180, false, new string[0]);
         AddTitle("focus", "一心專念", 180, false, new string[0]);
-        TimerWindow enc = Add("enc", "寵物激勵", 120, true);
+        TimerWindow enc = Add("enc", "寵物鼓舞", 120, true);
         TimerWindow dilation = Add("dilation", "時間膨脹", 29.7, false);
         if (cfg["wind.on", ""] == "") cfg.Set("wind.on", 0);
         timers.Add(new WindWindow(cfg, "wind", "風之水晶球", timers.Count));
@@ -6297,7 +6773,8 @@ class App : ApplicationContext
             anyNumber: true, canRefresh: true);
         targets.Add(chowallTarget);
         targets.Add(new ScreenTarget("dilation", false, 0.82, dilation.Clock.Start, anyNumber: true, buffSeconds: 6));
-        targets.Add(new ScreenTarget("enc", false, 0.82, () => { if (!enc.Clock.Running) enc.Clock.Start(); }, anyNumber: true, buffSeconds: 30));
+        // 增益從 36 秒開始：這段期間圖示閃爍不算，數字跳回起始值或結束後再出現才重新倒數
+        targets.Add(new ScreenTarget("enc", false, 0.82, enc.Clock.Start, anyNumber: true, buffSeconds: 37, canRefresh: true));
         flowTarget = new ScreenTarget("flow", false, 0.85, flow.BuffSeen, true) { OnWeak = flow.BuffGuessed };
         targets.Add(flowTarget);
 
@@ -6307,6 +6784,9 @@ class App : ApplicationContext
         titleSwitch = new TitleSwitch(cfg, timers.FindAll(t => t.Direction != null));
 
         foreach (string id in cfg["custom.ids", ""].Split(',')) if (id != "") timers.Add(new CustomWindow(cfg, id, timers.Count));
+        // 放在最後，不影響其他計時器的預設位置
+        AddMemo(MemoWindow.TextId, "文字便條", 360);
+        AddMemo(MemoWindow.ImageId, "214R2機制", 450);
         foreach (CustomWindow t in timers.OfType<CustomWindow>()) if (Program.HasUserMatch(t.Id)) targets.Add(Recognize(t));
         foreach (string id in ScreenWatcher.EffectIds) if (Program.HasMatch(id)) targets.Add(RecognizeEffect(id));
 
@@ -6362,6 +6842,14 @@ class App : ApplicationContext
         TimerWindow t = Add(id, title, seconds, on, labels);
         t.Direction = new KeySlot(cfg, id + ".direction", "方向鍵");
         return t;
+    }
+
+    // 便條預設關閉、白字、底色半透明
+    void AddMemo(string id, string title, int top)
+    {
+        foreach (var start in new Dictionary<string, object> { { ".on", 0 }, { ".zoom", MemoWindow.DefaultZoom(id) }, { ".color", "#FFFFFF" }, { ".fillalpha", 70 }, { ".x", 600 }, { ".y", top } })
+            if (cfg[id + start.Key, ""] == "") cfg.Set(id + start.Key, start.Value);
+        timers.Add(new MemoWindow(cfg, id, title, timers.Count));
     }
 
     void ShowSettings()
@@ -6469,7 +6957,8 @@ class App : ApplicationContext
             return;
         }
         bool awaken = key != 0 && AwakenKeys.Any(name => global[name].Key == key);
-        double delay = Math.Max(0, cfg.Num("awaken.delay", DefaultAwakenDelay));
+        // 延遲是補償覺醒動作的時間，藥水覺醒沒有這段動作，立即開始
+        double delay = Pressed("awaken", key) ? Math.Max(0, cfg.Num("awaken.delay", DefaultAwakenDelay)) : 0;
         // ADD 模式：覺醒鍵或藥水鍵，按一下開始超越欄，再按一下停止
         bool handled = addps.On && awaken;
         if (handled && !addps.Toggle(now, delay, Math.Max(0, cfg.Num("addps.offset", DefaultAddOffset)), Math.Max(0, cfg.Num("addps.cooldown", DefaultAddCooldown))))
@@ -6539,7 +7028,7 @@ class App : ApplicationContext
             if (flow.On && PetOn()) flow.Use("pet side=" + pet);
         }
         AlignRow();
-        foreach (TimerWindow t in timers) t.Invalidate();
+        foreach (TimerWindow t in timers) if (!(t is MemoWindow)) t.Invalidate(); // 便條內容不變，不必一直重畫
         if (addps.Engaged != addShown) { addShown = addps.Engaged; settings.Invalidate(true); }
     }
 
@@ -6553,7 +7042,7 @@ class App : ApplicationContext
             foreach (TimerWindow t in timers) t.Group = new[] { t };
             return;
         }
-        List<TimerWindow> row = timers.FindAll(t => t.Visible);
+        List<TimerWindow> row = timers.FindAll(t => t.Visible && !(t is MemoWindow));
         if (row.Count == 0) return;
         string shape = string.Join(",", row.Select(t => t.Id + ":" + t.Width).ToArray());
         if (shape == rowShape && cfg["align.x", ""] != "")
