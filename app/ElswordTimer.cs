@@ -4927,11 +4927,13 @@ class ColorPicker : Form
 class SettingsWindow : Form
 {
     static readonly string[][] Tabs = {
-        new[] { "general", "一般" }, new[] { "custom", "自訂" }, new[] { "photo", "圖示" }, new[] { "note", "便箋" },
-        new[] { "screen", "畫面辨識" }, new[] { "nebron", "內布隆" }, new[] { "options", "設定" }, new[] { "save", "儲存 / 備份" }, new[] { "window", "遊戲視窗" }, new[] { "about", "關於" } };
+        new[] { "general", "一般" }, new[] { "custom", "自訂" }, new[] { "nebron", "內布隆" }, new[] { "options", "設定" }, new[] { "save", "儲存 / 備份" }, new[] { "window", "遊戲視窗" }, new[] { "about", "關於" } };
     static readonly string[][] Groups = {
         new[] { "area", "辨識區域" }, new[] { "titles", "輸出稱號" }, new[] { "synergy", "輔助稱號" }, new[] { "other", "其他功能" },
         new[] { "awakening", "覺醒" }, new[] { "moon", "諾亞" }, new[] { "strong", "強者排熱" }, new[] { "reset", "重設 / 全域鍵" } };
+    // 「自訂」分頁左側的四種計時器，對應 CustomWindow.Kind
+    static readonly string[][] Kinds = {
+        new[] { "custom", "自訂" }, new[] { "photo", "圖示" }, new[] { "note", "便箋" }, new[] { "screen", "畫面辨識" } };
     static readonly Dictionary<string, string[]> Members = new Dictionary<string, string[]> {
         { "titles", new[] { "baekgwi", "overpower", "dusk", "dogma" } },
         { "synergy", new[] { "steel", "guardian", "focus" } },
@@ -4948,7 +4950,7 @@ class SettingsWindow : Form
     readonly Actions act;
     readonly NebronControl nebron;
     readonly Dictionary<string, string> picked = new Dictionary<string, string>();
-    string tab = "general", group = "titles";
+    string tab = "general", group = "titles", kind = "custom";
     FlatButton waiting;
     KeySlot waitSlot;
     bool editing;
@@ -4983,7 +4985,30 @@ class SettingsWindow : Form
     void Later(Action change) { BeginInvoke((MethodInvoker)delegate { change(); Build(); }); }
     void Go(Action change) { Cancel(); Later(change); }
 
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, int message, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern bool RedrawWindow(IntPtr window, IntPtr area, IntPtr region, uint flags);
+
+    // 換頁時先凍結畫面，新內容全部排好再一次畫出來，避免閃爍
     public void Build()
+    {
+        const int SetRedraw = 0x0B;
+        const uint Invalidate = 1, Erase = 4, AllChildren = 0x80, UpdateNow = 0x100, Frame = 0x400;
+        // 隱藏中的視窗不能用：恢復重繪時 Windows 會把它變成顯示
+        bool freeze = IsHandleCreated && Visible;
+        if (freeze) SendMessage(Handle, SetRedraw, IntPtr.Zero, IntPtr.Zero);
+        try { Rebuild(); }
+        finally
+        {
+            if (freeze)
+            {
+                SendMessage(Handle, SetRedraw, new IntPtr(1), IntPtr.Zero);
+                RedrawWindow(Handle, IntPtr.Zero, IntPtr.Zero, Invalidate | Erase | AllChildren | UpdateNow | Frame);
+            }
+        }
+    }
+
+    bool? titleDark; // 標題列目前的配色；沒變就不重設
+    void Rebuild()
     {
         Cancel();
         refresh = null;
@@ -4991,7 +5016,7 @@ class SettingsWindow : Form
         foreach (Control old in Controls.OfType<Control>().ToList()) old.Dispose();
         rows = null; box = null; inset = 0;
         BackColor = Ui.Back; ForeColor = Ui.Bright;
-        if (IsHandleCreated) Ui.DarkTitle(this);
+        if (IsHandleCreated && titleDark != Ui.Dark) { Ui.DarkTitle(this); titleDark = Ui.Dark; }
         int x = Ui.S(16);
         foreach (string[] t in Tabs)
         {
@@ -5056,16 +5081,22 @@ class SettingsWindow : Form
         box = null;
     }
 
-    void General()
+    // 左側的分類清單
+    void Nav(string[][] entries, string current, Action<string> choose)
     {
         Panel nav = Column(Ui.S(16), Ui.S(150));
-        for (int i = 0; i < Groups.Length; i++)
+        for (int i = 0; i < entries.Length; i++)
         {
-            string id = Groups[i][0];
-            var b = new FlatButton { Text = Groups[i][1], Nav = true, Selected = group == id, Bounds = new Rectangle(Ui.S(6), Ui.S(6) + i * Ui.S(44), Ui.S(138), Ui.S(38)) };
-            b.Click += delegate { Go(() => group = id); };
+            string id = entries[i][0];
+            var b = new FlatButton { Text = entries[i][1], Nav = true, Selected = current == id, Bounds = new Rectangle(Ui.S(6), Ui.S(6) + i * Ui.S(44), Ui.S(138), Ui.S(38)) };
+            b.Click += delegate { Go(() => choose(id)); };
             nav.Controls.Add(b);
         }
+    }
+
+    void General()
+    {
+        Nav(Groups, group, id => group = id);
         string[] ids;
         if (!Members.TryGetValue(group, out ids))
         {
@@ -5082,22 +5113,23 @@ class SettingsWindow : Form
 
     void Customs()
     {
-        List<CustomWindow> mine = timers.OfType<CustomWindow>().Where(t => t.Kind == tab).ToList();
-        Panel list = Column(Ui.S(16), Ui.S(262));
-        var add = new FlatButton { Text = "新增計時器", Bounds = new Rectangle(Ui.S(6), 0, Ui.S(232), Ui.S(38)) };
-        add.Click += delegate { Go(() => { CustomWindow made = act.Add(tab); picked[made.Kind] = made.Id; }); };
+        Nav(Kinds, kind, id => kind = id);
+        List<CustomWindow> mine = timers.OfType<CustomWindow>().Where(t => t.Kind == kind).ToList();
+        Panel list = Column(Ui.S(178), Ui.S(232));
+        var add = new FlatButton { Text = "新增計時器", Bounds = new Rectangle(Ui.S(6), 0, Ui.S(204), Ui.S(38)) };
+        add.Click += delegate { Go(() => { CustomWindow made = act.Add(kind); picked[made.Kind] = made.Id; }); };
         list.Controls.Add(add);
-        list.Controls.Add(Ui.Text("我的計時器（" + mine.Count + "）", Ui.Small, Ui.Dim, Ui.S(6), Ui.S(48), Ui.S(236), Ui.S(26)));
+        list.Controls.Add(Ui.Text("我的計時器（" + mine.Count + "）", Ui.Small, Ui.Dim, Ui.S(6), Ui.S(48), Ui.S(208), Ui.S(26)));
         string wanted;
-        picked.TryGetValue(tab, out wanted);
+        picked.TryGetValue(kind, out wanted);
         CustomWindow selected = mine.Find(t => t.Id == wanted) ?? mine.FirstOrDefault();
-        Tiles(list, Ui.S(76), mine.Cast<TimerWindow>(), selected == null ? "" : selected.Id, tab);
-        Editor(Ui.S(288), ClientSize.Width - Ui.S(304));
+        Tiles(list, Ui.S(76), mine.Cast<TimerWindow>(), selected == null ? "" : selected.Id, kind);
+        Editor(Ui.S(420), ClientSize.Width - Ui.S(436));
         if (selected != null) { CustomPage(selected); return; }
         Header("還沒有計時器");
         Section("說明");
-        Note(tab == "screen" ? "新增後框選一個增益圖示，圖示出現時就會自動倒數。" : tab == "note" ? "便箋是用顏色和文字標示的計時器，不需要圖片。"
-            : tab == "photo" ? "圖示計時器可以從畫面裁切圖片，或使用自己的圖片檔。" : "按「新增計時器」，再設定名稱、秒數和快捷鍵。");
+        Note(kind == "screen" ? "新增後框選一個增益圖示，圖示出現時就會自動倒數。" : kind == "note" ? "便箋是用顏色和文字標示的計時器，不需要圖片。"
+            : kind == "photo" ? "圖示計時器可以從畫面裁切圖片，或使用自己的圖片檔。" : "按「新增計時器」，再設定名稱、秒數和快捷鍵。");
     }
 
     void Tiles(Panel list, int top, IEnumerable<TimerWindow> items, string selected, string key)
@@ -5105,7 +5137,7 @@ class SettingsWindow : Form
         foreach (TimerWindow item in items)
         {
             TimerWindow t = item;
-            list.Controls.Add(new Tile(t, t.Id == selected, () => Go(() => picked[key] = t.Id), on => act.Toggle(t, on)) { Bounds = new Rectangle(Ui.S(6), top, Ui.S(key == tab ? 232 : 204), Ui.S(46)) });
+            list.Controls.Add(new Tile(t, t.Id == selected, () => Go(() => picked[key] = t.Id), on => act.Toggle(t, on)) { Bounds = new Rectangle(Ui.S(6), top, Ui.S(204), Ui.S(46)) });
             top += Ui.S(52);
         }
     }
@@ -5539,7 +5571,7 @@ class SettingsWindow : Form
         for (int i = 0; i < ids.Length; i++)
         {
             string area = ids[i];
-            FlatButton button = Make(names[i], 100, () => { t.ScanArea = area; act.RecognitionChanged(t); Later(() => { }); });
+            FlatButton button = Make(names[i], 88, () => { t.ScanArea = area; act.RecognitionChanged(t); Later(() => { }); });
             button.Selected = t.ScanArea == area;
             buttons.Add(button);
         }
