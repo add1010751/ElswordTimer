@@ -24,7 +24,7 @@
 | 讀取鍵盤按鍵（Raw Input） | 快捷鍵。不攔截、不模擬輸入 |
 | 擷取螢幕畫面 | 辨識增益圖示與倒數數字 |
 
-程式不連線網路。設定、擷取圖與紀錄只存在程式資料夾：`config.txt`、`captures/`、`backup/`、`offlinetimer.log`、`recognition_best.png`。後兩項與擷取圖可能包含畫面內容，分享前請先檢查。
+程式不連線網路。設定、擷取圖與紀錄只存在程式資料夾：`config.json`、`captures/`、`backup/`、`offlinetimer.log`、`recognition_best.png`。後兩項與擷取圖可能包含畫面內容，分享前請先檢查。
 
 ## 注意事項
 
