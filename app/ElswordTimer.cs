@@ -906,7 +906,7 @@ class TimerWindow : Form
     // 只靠覺醒啟動的項目（沒有觸發鍵），覺醒觸發預設開啟
     static readonly string[] AwakenOnly = { "chowall", "artifact", "dusk", "overpower", "guardian", "focus", "IceQueen", "BookofFate" };
     // 不提供覺醒觸發的項目
-    static readonly string[] NoAwaken = { "baekgwi", "dogma", "steel", "enc", "dilation", "wind", "boss" };
+    static readonly string[] NoAwaken = { "baekgwi", "dogma", "steel", "enc", "dilation", "wind", "boss", "horary" };
     bool AwakenByDefault { get { return Array.IndexOf(AwakenOnly, Id) >= 0 || Id.StartsWith("moon_", StringComparison.Ordinal); } }
     public bool CanUseAwaken { get { return Array.IndexOf(NoAwaken, Id) < 0; } }
     public bool AwakenTrigger { get { return CanUseAwaken && cfg.Num(Id + ".awaken", AwakenByDefault ? 1 : 0) != 0; } set { cfg.Set(Id + ".awaken", value ? 1 : 0); cfg.Save(); if (!value) awakenLeft = -1; } }
@@ -3733,6 +3733,141 @@ static class Sound
     }
 }
 
+// 目前開啟的一個視窗
+class OpenWindow
+{
+    public IntPtr Handle;
+    public string Process, Title;
+    public static string Short(string text) { return text.Length <= 40 ? text : text.Substring(0, 40) + "…"; }
+    public override string ToString() { return Short(Title) + "（" + Process + "）"; }
+}
+
+// 存在設定檔裡的視窗座標，一個軟體一筆（gamewin.編號.*）
+class SavedWindow
+{
+    readonly Ini cfg;
+    readonly string key;
+    SavedWindow(Ini cfg, int n) { this.cfg = cfg; key = "gamewin." + n.ToString(CultureInfo.InvariantCulture) + "."; }
+    public string Process { get { return cfg[key + "process", ""]; } }
+    public string Title { get { return cfg[key + "title", ""]; } }
+    public int X { get { return (int)cfg.Num(key + "x", 0); } }
+    public int Y { get { return (int)cfg.Num(key + "y", 0); } }
+    public void SetX(int x) { cfg.Set(key + "x", x); cfg.Save(); }
+    public void SetY(int y) { cfg.Set(key + "y", y); cfg.Save(); }
+    public void Remove() { cfg.RemoveAll(key); cfg.Save(); }
+
+    const int Most = 20;
+    public static List<SavedWindow> All(Ini cfg) { return Enumerable.Range(1, Most).Select(n => new SavedWindow(cfg, n)).Where(w => w.Process != "").ToList(); }
+
+    // 同一個程式、同一個標題再存一次就是更新座標；存滿時覆蓋最後一筆
+    public static void Add(Ini cfg, OpenWindow w, Point place)
+    {
+        SavedWindow to = All(cfg).Find(x => x.Process == w.Process && x.Title == w.Title)
+            ?? Enumerable.Range(1, Most).Select(n => new SavedWindow(cfg, n)).FirstOrDefault(x => x.Process == "") ?? new SavedWindow(cfg, Most);
+        cfg.Set(to.key + "process", w.Process); cfg.Set(to.key + "title", w.Title);
+        cfg.Set(to.key + "x", place.X); cfg.Set(to.key + "y", place.Y);
+        cfg.Save();
+    }
+}
+
+// 列出其他軟體的視窗、讀取與移動位置。只呼叫 Windows 的視窗管理功能，不碰遊戲程式本身
+static class GameWindows
+{
+    delegate bool Visit(IntPtr window, IntPtr data);
+    struct Edges { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] static extern bool EnumWindows(Visit visit, IntPtr data);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr window);
+    [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr window, int command);
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr window, int index);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, System.Text.StringBuilder text, int length);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Edges edges);
+    [DllImport("user32.dll", SetLastError = true)] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int w, int h, uint flags);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out int value, int size);
+
+    public static List<OpenWindow> List()
+    {
+        var found = new List<OpenWindow>();
+        uint self = (uint)Process.GetCurrentProcess().Id;
+        EnumWindows((window, data) =>
+        {
+            const int ExStyle = -20, ToolWindow = 0x80, Cloaked = 14;
+            if (!IsWindowVisible(window) || (GetWindowLong(window, ExStyle) & ToolWindow) != 0) return true;
+            int cloaked; // 在背景暫停、畫面上看不到的市集程式
+            if (DwmGetWindowAttribute(window, Cloaked, out cloaked, 4) == 0 && cloaked != 0) return true;
+            var title = new System.Text.StringBuilder(256);
+            if (GetWindowText(window, title, title.Capacity) == 0) return true;
+            uint id;
+            GetWindowThreadProcessId(window, out id);
+            string process = id == self ? null : NameOf(id);
+            if (process != null) found.Add(new OpenWindow { Handle = window, Process = process, Title = title.ToString() });
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    static string NameOf(uint id)
+    {
+        try { using (Process p = Process.GetProcessById((int)id)) return p.ProcessName; }
+        catch (ArgumentException) { return null; } // 剛好在列出時關閉
+        catch (InvalidOperationException) { return null; }
+    }
+
+    // 讀取左上角座標；不能讀時回傳原因
+    public static string Locate(IntPtr window, out Point place)
+    {
+        place = Point.Empty;
+        if (IsIconic(window)) return "這個視窗目前最小化，請先還原再儲存。";
+        if (IsZoomed(window)) return "這個視窗目前最大化，請先改成視窗模式再儲存。";
+        Edges r;
+        if (!GetWindowRect(window, out r)) return "找不到這個視窗，可能已經關閉。請按「重新整理」。";
+        place = new Point(r.Left, r.Top);
+        return null;
+    }
+
+    // 標題可能會變（例如瀏覽器），所以同程式中標題相同的優先，沒有才用第一個
+    public static OpenWindow Match(List<OpenWindow> open, string process, string title)
+    {
+        List<OpenWindow> same = open.FindAll(w => string.Equals(w.Process, process, StringComparison.OrdinalIgnoreCase));
+        return same.Find(w => w.Title == title) ?? same.FirstOrDefault();
+    }
+
+    // 移到儲存的座標；失敗時回傳原因
+    public static string Move(SavedWindow saved)
+    {
+        const uint NoSize = 1, NoOrder = 4, NoActivate = 0x10, Async = 0x4000; // Async：對方沒有回應時不會卡住本程式
+        const int Restore = 9, Grip = 40;
+        OpenWindow w = Match(List(), saved.Process, saved.Title);
+        if (w == null) return "找不到「" + saved.Process + "」的視窗，請先開啟它。";
+        // 座標不在任何螢幕上（例如拔掉了副螢幕）就不移動，避免視窗消失
+        var bar = new Rectangle(saved.X, saved.Y, Grip * 4, Grip);
+        if (!Screen.AllScreens.Any(s => s.Bounds.IntersectsWith(bar))) return "座標 " + saved.X + ", " + saved.Y + " 不在目前的螢幕範圍內，沒有移動。";
+        if (IsZoomed(w.Handle)) return "這個視窗目前最大化，請先改成視窗模式再移動。";
+        if (IsIconic(w.Handle))
+        {
+            ShowWindowAsync(w.Handle, Restore);
+            for (int i = 0; i < 20 && IsIconic(w.Handle); i++) Thread.Sleep(25);
+        }
+        bool asked = SetWindowPos(w.Handle, IntPtr.Zero, saved.X, saved.Y, 0, 0, NoSize | NoOrder | NoActivate | Async);
+        int code = Marshal.GetLastWin32Error();
+        if (!asked)
+        {
+            Log.Write("window_move_failed", "process=" + w.Process + " code=" + code);
+            return "Windows 不允許移動這個視窗（錯誤 " + code + "）。";
+        }
+        var place = new Point();
+        for (int i = 0; i < 20; i++)
+        {
+            if (Locate(w.Handle, out place) == null && place.X == saved.X && place.Y == saved.Y) { Log.Write("window_moved", "process=" + w.Process + " to=" + place); return null; }
+            Thread.Sleep(25);
+        }
+        Log.Write("window_move_ignored", "process=" + w.Process + " at=" + place);
+        return "視窗沒有移到指定位置（目前在 " + place.X + ", " + place.Y + "）。全螢幕模式的遊戲無法移動，請改用視窗模式。";
+    }
+}
+
 // 備份命名視窗
 class NameDialog : Form
 {
@@ -4792,7 +4927,7 @@ class SettingsWindow : Form
 {
     static readonly string[][] Tabs = {
         new[] { "general", "一般" }, new[] { "custom", "自訂" }, new[] { "photo", "圖示" }, new[] { "note", "便箋" },
-        new[] { "screen", "畫面辨識" }, new[] { "nebron", "內布隆" }, new[] { "options", "設定" }, new[] { "save", "儲存 / 備份" }, new[] { "about", "關於" } };
+        new[] { "screen", "畫面辨識" }, new[] { "nebron", "內布隆" }, new[] { "options", "設定" }, new[] { "save", "儲存 / 備份" }, new[] { "window", "遊戲視窗" }, new[] { "about", "關於" } };
     static readonly string[][] Groups = {
         new[] { "area", "辨識區域" }, new[] { "titles", "輸出稱號" }, new[] { "synergy", "輔助稱號" }, new[] { "other", "其他功能" },
         new[] { "awakening", "覺醒" }, new[] { "moon", "諾亞" }, new[] { "strong", "強者排熱" }, new[] { "reset", "重設 / 全域鍵" } };
@@ -4875,6 +5010,7 @@ class SettingsWindow : Form
         else if (tab == "nebron") NebronPage();
         else if (tab == "options") { Editor(Ui.S(16), ClientSize.Width - Ui.S(32)); Options(); }
         else if (tab == "save") { Editor(Ui.S(16), ClientSize.Width - Ui.S(32)); Save(); }
+        else if (tab == "window") { Editor(Ui.S(16), ClientSize.Width - Ui.S(32)); WindowPage(); }
         else if (tab == "about") { Editor(Ui.S(16), ClientSize.Width - Ui.S(32)); About(); }
         else Customs();
         EndEditor();
@@ -5537,6 +5673,46 @@ class SettingsWindow : Form
         return dungeon == "3" ? "開始後：集氣 35 秒、安全區 85 秒。\n之後集氣每 50 秒、安全區每 110 秒。劍落在二階才計時。"
             : dungeon == "4" ? "開始後：標記 35 秒、雷射 40 秒、跑酷 200 秒。\n之後標記 55 秒、雷射 80 秒、跑酷 225 秒。"
             : "開始後：未爆彈 35 秒、推球 40 秒、敲地板 120 秒。\n之後分別為 60、80、240 秒。";
+    }
+
+    IntPtr chosenWindow; // 下拉選單選中的視窗
+
+    void WindowPage()
+    {
+        Header("遊戲視窗");
+        Section("儲存座標");
+        List<OpenWindow> open = GameWindows.List();
+        var choose = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, Width = Ui.S(380), DropDownHeight = Ui.S(320) };
+        foreach (OpenWindow w in open) choose.Items.Add(w);
+        int at = open.FindIndex(w => w.Handle == chosenWindow);
+        if (open.Count > 0) choose.SelectedIndex = Math.Max(0, at);
+        chosenWindow = open.Count > 0 ? open[Math.Max(0, at)].Handle : IntPtr.Zero;
+        choose.SelectedIndexChanged += delegate { chosenWindow = open[choose.SelectedIndex].Handle; };
+        Row("開啟中的軟體", Framed(choose), Make("重新整理", 100, () => Later(() => { })));
+        Row("", Make("儲存目前座標", 140, () =>
+        {
+            var w = choose.SelectedItem as OpenWindow;
+            if (w == null) return;
+            Point place;
+            string error = GameWindows.Locate(w.Handle, out place);
+            if (error != null) { MessageBox.Show(this, error, Text); return; }
+            SavedWindow.Add(cfg, w, place);
+            Later(() => { });
+        }));
+        Note("先把遊戲視窗擺到想要的位置，選擇它再按「儲存目前座標」。之後按「移動」就會把它移回同一個位置，不必重新框選辨識區域。");
+        foreach (SavedWindow saved in SavedWindow.All(cfg))
+        {
+            SavedWindow item = saved;
+            Section(OpenWindow.Short(item.Title == "" ? item.Process : item.Title));
+            Row("座標 X / Y", Number(item.X, -30000, 30000, 0, v => item.SetX((int)v)), Number(item.Y, -30000, 30000, 0, v => item.SetY((int)v)), Hint("視窗左上角，可直接修改", 240));
+            Row("", Make("移動", 100, () =>
+            {
+                ActiveControl = null; // 剛輸入、還沒離開欄位的座標先生效
+                string error = GameWindows.Move(item);
+                if (error != null) MessageBox.Show(this, error, Text);
+            }), Make("刪除", 80, () => { item.Remove(); Later(() => { }); }));
+            Note("程式：" + item.Process + "。只移動位置，不改變視窗大小。");
+        }
     }
 
     void About()
