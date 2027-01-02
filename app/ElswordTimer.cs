@@ -904,9 +904,9 @@ class TimerWindow : Form
     public virtual void ResetByKey() { Reset(); }                // 連按兩下重設鍵
     // 覺醒觸發：按覺醒鍵或藥水鍵後，經過覺醒延遲才開始倒數
     // 只靠覺醒啟動的項目（沒有觸發鍵），覺醒觸發預設開啟
-    static readonly string[] AwakenOnly = { "chowall", "artifact", "dusk", "overpower", "guardian", "focus", "IceQueen", "BookofFate" };
+    static readonly string[] AwakenOnly = { "artifact", "dusk", "overpower", "guardian", "focus", "IceQueen", "BookofFate" };
     // 不提供覺醒觸發的項目
-    static readonly string[] NoAwaken = { "baekgwi", "dogma", "steel", "enc", "dilation", "wind", "boss", "horary" };
+    static readonly string[] NoAwaken = { "baekgwi", "dogma", "steel", "enc", "dilation", "wind", "boss", "horary", "chowall" };
     bool AwakenByDefault { get { return Array.IndexOf(AwakenOnly, Id) >= 0 || Id.StartsWith("moon_", StringComparison.Ordinal); } }
     public bool CanUseAwaken { get { return Array.IndexOf(NoAwaken, Id) < 0; } }
     public bool AwakenTrigger { get { return CanUseAwaken && cfg.Num(Id + ".awaken", AwakenByDefault ? 1 : 0) != 0; } set { cfg.Set(Id + ".awaken", value ? 1 : 0); cfg.Save(); if (!value) awakenLeft = -1; } }
@@ -1154,7 +1154,7 @@ class TimerWindow : Form
 }
 
 // 流水：15 秒冷卻保留原本觸發；60 秒增益改為純畫面辨識（偵測到新的 60 秒即重新倒數）
-// 超越欄：開始倒數後（畫面辨識或覺醒）持續自動重複，直到連按兩下重設鍵、全域重設或停用
+// 超越欄：開始倒數後（畫面辨識；ADD 模式由覺醒鍵控制）持續自動重複，直到連按兩下重設鍵、全域重設或停用
 class RepeatWindow : TimerWindow
 {
     public RepeatWindow(Ini cfg, string id, string title, double seconds, int order, string[] labels) : base(cfg, id, title, seconds, order, labels) { }
@@ -5612,7 +5612,7 @@ class SettingsWindow : Form
         Row("洋蔥鍵", Key(global["onion"]), Hint("藥水覺醒"));
         Row("蘋果鍵", Key(global["apple"]), Hint("藥水覺醒"));
         Row("覺醒延遲(秒)", Number(cfg.Num("awaken.delay", App.DefaultAwakenDelay), 0, 10, 1, v => { cfg.Set("awaken.delay", v); cfg.Save(); }), Hint("按下後多久開始倒數", 220));
-        Note("按下任一鍵，已開啟「覺醒觸發」的項目會在延遲後開始倒數。沒有觸發鍵的項目與超越欄、月像預設開啟；其他支援的項目可在各自的「按鍵」區開啟。");
+        Note("按下任一鍵，已開啟「覺醒觸發」的項目會在延遲後開始倒數。沒有觸發鍵的項目與月像預設開啟；超越欄只靠畫面辨識，啟用「ADD專用」時才由覺醒鍵控制；其他支援的項目可在各自的「按鍵」區開啟。");
     }
 
     // 超越欄設定裡的「例外」區塊
